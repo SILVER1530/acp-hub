@@ -1,0 +1,20 @@
+{
+  "name": "acp-hub",
+  "version": "1.0.0",
+  "description": "MCP-to-ACP multi-agent bridge, real-time telemetry dashboard, and shared Windows audit skills.",
+  "main": "src/mcp-acp-server.mjs",
+  "scripts": {
+    "monitor": "node monitor/monitor.mjs --port 4318",
+    "audit": "node skills/acp-telemetry-audit/analyze_failures.mjs",
+    "pipeline": "node src/orchestrator.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}
