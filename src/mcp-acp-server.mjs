@@ -1,27 +1,25 @@
 #!/usr/bin/env node
 /**
- * 有状态的 MCP-to-ACP 桥接服务：
- * 将本地 ACP Agent（如 codex-acp、agy acp）暴露为标准 MCP 工具，
- * 供 Antigravity 与 Codex 在自然语言对话中动态互相调用，并支持多轮会话复用。
- *
- * 用法：
- *   node mcp-acp-server.mjs [--agents codex|agy|codex,agy]
+ * 有状态的 MCP-to-ACP 桥接服务（v2 兼容升级版）：
+ * - 复用 src/acp-adapter.mjs（无 shell: true 拼接、统一进程生命周期与权限策略）
+ * - 100% 向后兼容原有 acp_ask / acp_list_sessions / acp_close_session 工具 Schema 与返回结构
+ * - 可选连接本机 Hub Daemon (127.0.0.1:4318) 认证长轮询控制面，支持从看板精准取消 IDE 发起的活跃回合；
+ *   Daemon 离线时静默降级，绝不影响正常 MCP 调用。
  */
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Readable, Writable } from "node:stream";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { client, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 import { AGENTS } from "./agents.config.mjs";
-import { createTraceTap } from "./trace-tap.mjs";
+import { spawnAcpSession } from "./acp-adapter.mjs";
+import { readLocalBridgeToken } from "./runtime/auth.mjs";
 
-const WRITE_KINDS = new Set(["edit", "delete", "move"]);
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DATA_DIR = path.join(ROOT_DIR, "data");
+const HUB_BASE_URL = process.env.ACP_HUB_URL || "http://127.0.0.1:4318";
 
-// 解析命令行参数 --agents
 const argv = process.argv.slice(2);
 const agentsFlagIdx = argv.indexOf("--agents");
 const requestedAgents =
@@ -48,361 +46,104 @@ const defaultCaller =
       : requestedAgents.length === 1 && requestedAgents[0] === "agy"
         ? "Codex"
         : "MCP Client";
-const bridgeGroupId = `mcp-${Date.now().toString(36).slice(-5)}`;
 
-// 补充 Windows 下 agy 默认安装目录到子进程 PATH
-function buildChildEnv() {
-  const env = { ...process.env };
-  if (process.platform === "win32" && env.LOCALAPPDATA) {
-    const agyBin = path.join(env.LOCALAPPDATA, "agy", "bin");
-    const currentPath = env.Path || env.PATH || "";
-    if (!currentPath.toLowerCase().includes(agyBin.toLowerCase())) {
-      env.Path = `${agyBin};${currentPath}`;
-    }
-  }
-  return env;
-}
+const bridgeGroupId = `mcp-${Date.now().toString(36).slice(-5)}`;
+const bridgeInstanceId = `bridge-${crypto.randomBytes(4).toString("hex")}`;
 
 const sessions = new Map();
 let sessionSeq = 0;
-const SESSION_IDLE_TTL_MS = 15 * 60_000; // 空闲超过 15 分钟自动回收底层 ACP 子进程
+const SESSION_IDLE_TTL_MS = 15 * 60_000;
 
-// 定期回收长期闲置的 ACP 会话，避免宿主忘记调用 acp_close_session 导致子进程常驻泄漏
 const idleReaper = setInterval(() => {
   const now = Date.now();
   for (const state of Array.from(sessions.values())) {
     if (!state.busy && now - (state.lastActivityAt ?? now) > SESSION_IDLE_TTL_MS) {
       state.tap?.logEvent("idle_reap", { idleMs: now - state.lastActivityAt });
-      state.close().catch(() => {});
+      state.close("idle_reap").catch(() => {});
+      sessions.delete(state.id);
     }
   }
 }, 60_000);
 idleReaper.unref?.();
 
-/**
- * 彻底终止 ACP 子进程（Windows 下需连带进程树一起结束）
- */
-function killChildProcess(child) {
-  if (!child || child.killed) return;
+// ==================== 可选 Hub Daemon 认证长轮询控制面 ====================
+async function syncBridgeRegistration() {
+  const token = readLocalBridgeToken(DATA_DIR);
+  if (!token) return false;
   try {
-    if (process.platform === "win32" && child.pid) {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    } else {
-      child.kill();
-    }
-  } catch {
-    // 忽略已退出进程的清理异常
-  }
-}
-
-const MODELS_CONFIG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "acp-models.json");
-
-/**
- * 读取监控台设置的默认模型与思考强度配置（若有）
- */
-function readDefaultModelConfig(agentKey) {
-  try {
-    if (!existsSync(MODELS_CONFIG_PATH)) return { model: "", effort: "" };
-    const cfg = JSON.parse(readFileSync(MODELS_CONFIG_PATH, "utf8"));
-    const val = cfg?.[agentKey];
-    const effort = agentKey === "codex" ? cfg?.codexEffort : "";
-    return {
-      model: typeof val === "string" && val.trim() && val.trim() !== "default" ? val.trim() : "",
-      effort: typeof effort === "string" && effort.trim() && effort.trim() !== "default" ? effort.trim() : "",
-    };
-  } catch {
-    return { model: "", effort: "" };
-  }
-}
-
-/**
- * 根据目标 Agent 与可选 model 构造最终启动命令
- */
-function buildAgentCommand(agentKey, model) {
-  const spec = AGENTS[agentKey];
-  const baseArgs = [...spec.args];
-  const defaults = readDefaultModelConfig(agentKey);
-  const effectiveModel = (typeof model === "string" && model.trim() && model.trim() !== "default")
-    ? model.trim()
-    : defaults.model;
-  if (effectiveModel) {
-    if (agentKey === "agy") {
-      // agy 的 --model 是全局参数，必须放在 acp 子命令之前
-      return { commandLine: [spec.command, "--model", effectiveModel, ...baseArgs].join(" "), effectiveModel };
-    } else if (agentKey === "codex") {
-      // Windows shell 下传递 -c model="..." 覆盖 config.toml 默认模型
-      baseArgs.push("-c", `model="${effectiveModel.replace(/"/g, "")}"`);
-    } else if (agentKey === "claude") {
-      baseArgs.push("--model", effectiveModel);
-    }
-  }
-  if (agentKey === "codex" && defaults.effort) {
-    baseArgs.push("-c", `model_reasoning_effort="${defaults.effort.replace(/"/g, "")}"`);
-  }
-  const displayModel =
-    agentKey === "codex" && defaults.effort
-      ? `${effectiveModel || "default"} (${defaults.effort})`
-      : effectiveModel || "default";
-  return { commandLine: [spec.command, ...baseArgs].join(" "), effectiveModel: displayModel };
-}
-
-/**
- * 启动一个新的 ACP 子进程并建立会话
- */
-async function createAcpSession(agentKey, cwd, initialPolicy, model) {
-  const spec = AGENTS[agentKey];
-  const resolvedCwd = path.resolve(cwd || process.cwd());
-  if (!existsSync(resolvedCwd)) {
-    mkdirSync(resolvedCwd, { recursive: true });
-  }
-
-  const { commandLine, effectiveModel } = buildAgentCommand(agentKey, model);
-  const child = spawn(commandLine, {
-    cwd: resolvedCwd,
-    shell: true,
-    windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
-    env: buildChildEnv(),
-  });
-
-  const stderrLines = [];
-  child.stderr.on("data", (d) => {
-    const text = String(d).trim();
-    if (text) {
-      stderrLines.push(text);
-      if (stderrLines.length > 30) stderrLines.shift();
-    }
-  });
-
-  const exited = new Promise((resolve) => {
-    child.on("exit", (code) => resolve(code));
-  });
-
-  const id = `${agentKey}-${++sessionSeq}`;
-  const tap = createTraceTap({
-    traceId: id,
-    agent: agentKey,
-    title: spec.title,
-    caller: defaultCaller,
-    groupId: bridgeGroupId,
-    source: "mcp-bridge",
-    cwd: resolvedCwd,
-    childStdin: child.stdin,
-    childStdout: child.stdout,
-  });
-
-  const state = {
-    id,
-    agentKey,
-    title: spec.title,
-    model: effectiveModel,
-    cwd: resolvedCwd,
-    policy: initialPolicy,
-    busy: false,
-    lastActivityAt: Date.now(),
-    child,
-    tap,
-    exited: false,
-    close: async (reason = "explicit_close") => {
-      sessions.delete(id);
-      tap.logEvent("session_close", { reason });
-      tap.close();
-      try {
-        state.session?.dispose();
-        state.conn?.close();
-      } catch {
-        // 忽略关闭阶段异常
-      }
-      killChildProcess(child);
-    },
-  };
-
-  exited.then((code) => {
-    state.exited = true;
-    sessions.delete(id);
-    tap.logEvent("process_exit", { code });
-  });
-
-  const app = client({ name: "mcp-acp-bridge" }).onRequest(
-    methods.client.session.requestPermission,
-    async (params) => {
-      const kind = params.toolCall?.kind ?? "other";
-      const title = params.toolCall?.title ?? kind;
-      const opts = params.options ?? [];
-      const pick = (...kinds) => opts.find((o) => kinds.includes(o.kind));
-      const deny = state.policy === "readonly" && WRITE_KINDS.has(kind);
-      const choice = deny ? pick("reject_once", "reject_always") : pick("allow_once", "allow_always");
-      tap.logEvent("permission", { kind, title, policy: state.policy, allowed: !deny && Boolean(choice) });
-      if (!choice) return { outcome: { outcome: "cancelled" } };
-      return { outcome: { outcome: "selected", optionId: choice.optionId } };
-    }
-  );
-
-  const stream = ndJsonStream(tap.writable, tap.readable);
-  const conn = app.connect(stream);
-  const ctx = conn.agent;
-
-  let startTimer = null;
-  try {
-    const startTimeout = new Promise((_, reject) => {
-      startTimer = setTimeout(() => {
-        reject(new Error(`${spec.title} 启动或建会话超时（超过 45 秒）`));
-      }, 45_000);
+    const list = Array.from(sessions.values()).map((s) => ({
+      sessionId: s.id,
+      agent: s.agentKey,
+      title: s.title,
+      model: s.model,
+      cwd: s.cwd,
+      policy: s.policy,
+      busy: s.busy,
+      generation: s.generation,
+    }));
+    const res = await fetch(`${HUB_BASE_URL}/api/v2/bridge/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ bridgeInstanceId, sessions: list }),
+      signal: AbortSignal.timeout(3000),
     });
-
-    await Promise.race([
-      (async () => {
-        await ctx.request(methods.agent.initialize, {
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "mcp-acp-bridge", version: "0.1.0" },
-        });
-        const session = await ctx.buildSession(resolvedCwd).start();
-        state.conn = conn;
-        state.ctx = ctx;
-        state.session = session;
-        sessions.set(id, state);
-        tap.logEvent("session_ready", { model: state.model });
-      })(),
-      exited.then((code) => {
-        const tail = stderrLines.slice(-5).join(" | ");
-        throw new Error(`${spec.title} 在握手前退出 (code ${code})${tail ? `: ${tail}` : ""}`);
-      }),
-      startTimeout,
-    ]);
-    return state;
-  } catch (err) {
-    await state.close();
-    throw err;
-  } finally {
-    if (startTimer) clearTimeout(startTimer);
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
-/**
- * 在已有 ACP 会话上执行一轮对话并收集结果（带 MCP progress 心跳、超时宽限期与宿主取消联动）
- */
-async function runAcpTurn(state, promptText, policy, timeoutMinutes, extra) {
-  if (state.exited) {
-    sessions.delete(state.id);
-    throw new Error(`会话 ${state.id} 的底层进程已退出，请省略 sessionId 重新发起。`);
-  }
-  if (state.busy) {
-    throw new Error(`会话 ${state.id} 正在执行另一轮任务，请等待完成或新建会话。`);
-  }
-
-  state.busy = true;
-  state.lastActivityAt = Date.now();
-  state.policy = policy;
-  state.tap.logEvent("turn_start", { policy: state.policy, promptChars: promptText.length });
-  const { session, ctx } = state;
-  let output = "";
-  let stopReason = "unknown";
-  const toolCalls = [];
-  let timedOut = false;
-  let closeReason = "timeout";
-
-  const progressToken = extra?._meta?.progressToken;
-  let progressSeq = 0;
-  const emitProgress = (message) => {
-    if (progressToken == null || typeof extra?.sendNotification !== "function") return;
-    progressSeq++;
-    extra
-      .sendNotification({
-        method: "notifications/progress",
-        params: { progressToken, progress: progressSeq, message },
-      })
-      .catch(() => {});
-  };
-
-  // 每 15 秒发送一次保活进度心跳，防止长任务触发宿主 MCP 静默超时
-  const heartbeat = setInterval(() => {
-    emitProgress(`[${state.title}] working (${toolCalls.length} tools so far)...`);
-  }, 15_000);
-  heartbeat.unref?.();
-
-  const promptPromise = session.prompt(promptText);
-  let rejectTimeout;
-  const timeoutPromise = new Promise((_, reject) => {
-    rejectTimeout = reject;
-  });
-
-  let graceTimer = null;
-  const cancelTurn = (reason, reasonMsg) => {
-    timedOut = true;
-    closeReason = reason;
-    ctx.notify(methods.agent.session.cancel, { sessionId: session.sessionId }).catch(() => {});
-    if (!graceTimer) {
-      // 若 Agent 忽略取消通知，5 秒后强制结束会话避免一直卡在 busy 状态
-      graceTimer = setTimeout(() => {
-        rejectTimeout(new Error(reasonMsg));
-      }, 5000);
+let pollStopped = false;
+async function startControlPollLoop() {
+  while (!pollStopped) {
+    const token = readLocalBridgeToken(DATA_DIR);
+    if (!token || sessions.size === 0) {
+      await new Promise((r) => setTimeout(r, 5000));
+      continue;
     }
-  };
-
-  const timer = setTimeout(() => {
-    cancelTurn("turn_timeout", `回合执行超过 ${timeoutMinutes} 分钟且取消超时，已关闭会话 ${state.id}。`);
-  }, timeoutMinutes * 60_000);
-
-  const abortSignal = extra?.signal;
-  const onAbort = () => {
-    cancelTurn("host_abort", `宿主已取消请求，已中止会话 ${state.id}。`);
-  };
-  if (abortSignal) {
-    if (abortSignal.aborted) onAbort();
-    else abortSignal.addEventListener("abort", onAbort, { once: true });
-  }
-
-  const promptWatcher = promptPromise.then(
-    () => new Promise(() => {}),
-    (err) => {
-      throw err;
-    }
-  );
-
-  try {
-    emitProgress(`[${state.title}] prompt sent`);
-    for (;;) {
-      const msg = await Promise.race([session.nextUpdate(), promptWatcher, timeoutPromise]);
-      state.lastActivityAt = Date.now();
-      if (msg.kind === "stop") {
-        stopReason = msg.stopReason ?? "end_turn";
-        break;
+    try {
+      await syncBridgeRegistration();
+      const res = await fetch(
+        `${HUB_BASE_URL}/api/v2/bridge/poll?bridgeInstanceId=${encodeURIComponent(bridgeInstanceId)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(25_000),
+        }
+      );
+      if (!res.ok) {
+        await new Promise((r) => setTimeout(r, 5000));
+        continue;
       }
-      const u = msg.update;
-      if (u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
-        output += u.content.text;
-      } else if (u.sessionUpdate === "tool_call") {
-        const tName = u.title ?? u.kind ?? "tool";
-        toolCalls.push(tName);
-        emitProgress(`[${state.title}] tool: ${String(tName).slice(0, 80)}`);
+      const data = await res.json();
+      for (const cmd of data.commands || []) {
+        if (cmd.type === "cancel_session" && cmd.sessionId) {
+          const st = sessions.get(cmd.sessionId);
+          const cancelled = st ? st.cancelActiveTurn(cmd.reason || "dashboard_cancel") : false;
+          await fetch(`${HUB_BASE_URL}/api/v2/bridge/ack`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              bridgeInstanceId,
+              commandId: cmd.commandId,
+              sessionId: cmd.sessionId,
+              cancelled,
+            }),
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => {});
+        }
       }
+    } catch {
+      await new Promise((r) => setTimeout(r, 5000));
     }
-    state.tap.logEvent("turn_end", { stopReason, outputChars: output.length, toolCount: toolCalls.length });
-    return {
-      text: output.trim(),
-      stopReason,
-      toolCalls,
-    };
-  } catch (err) {
-    if (timedOut) {
-      await state.close(closeReason);
-    }
-    throw err;
-  } finally {
-    clearInterval(heartbeat);
-    clearTimeout(timer);
-    if (graceTimer) clearTimeout(graceTimer);
-    if (abortSignal) abortSignal.removeEventListener("abort", onAbort);
-    state.lastActivityAt = Date.now();
-    state.busy = false;
   }
 }
 
-// 初始化 MCP Server
+// 后台启动长轮询（不影响 MCP 主进程生命周期）
+startControlPollLoop().catch(() => {});
+
 const server = new McpServer({
   name: "acp-bridge",
-  version: "0.1.0",
+  version: "2.0.0",
 });
 
 const agentDesc = requestedAgents.map((k) => `${k} (${AGENTS[k].title})`).join(", ");
@@ -426,7 +167,7 @@ server.registerTool(
       model: z
         .string()
         .optional()
-        .describe("可选：显式指定模型 ID（仅新建会话时生效，如 agy 可传 gemini-4-neon-medium / claude-sonnet-5-5-medium；codex 可传 gpt-6.2-astra / gpt-6.2-sol）"),
+        .describe("可选：显式指定模型 ID（仅新建会话时生效）"),
       policy: z
         .enum(["write", "readonly"])
         .optional()
@@ -459,16 +200,57 @@ server.registerTool(
         }
       } else {
         const targetAgent = agent ?? requestedAgents[0];
-        state = await createAcpSession(targetAgent, cwd, policy, model);
+        const id = `${targetAgent}-${++sessionSeq}`;
+        state = await spawnAcpSession({
+          id,
+          agentKey: targetAgent,
+          cwd,
+          policy,
+          model,
+          caller: defaultCaller,
+          groupId: bridgeGroupId,
+          source: "mcp-bridge",
+          onExit: () => {
+            sessions.delete(id);
+            syncBridgeRegistration().catch(() => {});
+          },
+        });
+        sessions.set(id, state);
       }
 
-      const result = await runAcpTurn(state, prompt, policy, timeoutMinutes, extra);
+      syncBridgeRegistration().catch(() => {});
+
+      const progressToken = extra?._meta?.progressToken;
+      let progressSeq = 0;
+      const onProgress = (message) => {
+        if (progressToken == null || typeof extra?.sendNotification !== "function") return;
+        progressSeq++;
+        extra
+          .sendNotification({
+            method: "notifications/progress",
+            params: { progressToken, progress: progressSeq, message },
+          })
+          .catch(() => {});
+      };
+
+      const result = await state.runTurn({
+        prompt,
+        policy,
+        timeoutMinutes,
+        signal: extra?.signal ?? null,
+        onProgress,
+      });
+
+      syncBridgeRegistration().catch(() => {});
+
       const headerLines = [
         `[sessionId: ${state.id} | agent: ${state.title} | model: ${state.model} | policy: ${state.policy} | stop: ${result.stopReason}]`,
         `[cwd: ${state.cwd}]`,
       ];
       if (result.toolCalls.length > 0) {
-        headerLines.push(`[tools: ${result.toolCalls.slice(0, 12).join(", ")}${result.toolCalls.length > 12 ? ` ...(+${result.toolCalls.length - 12})` : ""}]`);
+        headerLines.push(
+          `[tools: ${result.toolCalls.slice(0, 12).join(", ")}${result.toolCalls.length > 12 ? ` ...(+${result.toolCalls.length - 12})` : ""}]`
+        );
       }
 
       return {
@@ -540,23 +322,29 @@ server.registerTool(
       if (!state) {
         return { content: [{ type: "text", text: `会话 ${sessionId} 不存在或已关闭。` }] };
       }
-      await state.close();
+      sessions.delete(sessionId);
+      await state.close("explicit_close");
+      syncBridgeRegistration().catch(() => {});
       return { content: [{ type: "text", text: `已关闭会话 ${sessionId}。` }] };
     }
     const count = sessions.size;
-    await Promise.all(Array.from(sessions.values()).map((s) => s.close()));
+    const all = Array.from(sessions.values());
+    sessions.clear();
+    await Promise.all(all.map((s) => s.close("explicit_close_all")));
+    syncBridgeRegistration().catch(() => {});
     return { content: [{ type: "text", text: `已关闭全部 ${count} 个活跃会话。` }] };
   }
 );
 
-async function shutdown(reason = "host_disconnect") {
-  await Promise.all(Array.from(sessions.values()).map((s) => s.close(reason)));
+async function shutdown() {
+  pollStopped = true;
+  clearInterval(idleReaper);
+  await Promise.all(Array.from(sessions.values()).map((s) => s.close("process_shutdown")));
   process.exit(0);
 }
 
-process.on("SIGINT", () => shutdown("sigint"));
-process.on("SIGTERM", () => shutdown("sigterm"));
-process.stdin.on("end", () => shutdown("host_stdin_end"));
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

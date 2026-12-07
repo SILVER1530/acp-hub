@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>acp-hub · 多 Agent 协作空间</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f9f9;
+      --surface: #ffffff;
+      --surface-2: #edf4f4;
+      --sidebar: #eef5f5;
+      --ink: #112a36;
+      --muted: #536e79;
+      --border: #1d4a5824;
+      --primary: #0b6e66;
+      --primary-ink: #ffffff;
+      --codex: #0f766e;
+      --agy: #b45309;
+      --remote: #2563eb;
+      --success: #1f7a53;
+      --warning: #b45309;
+      --error: #b91c1c;
+      --shadow: 0 12px 32px -18px #0a202d2e;
+      --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+      font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #07131e;
+      --surface: #0e2230;
+      --surface-2: #122a3a;
+      --sidebar: #0a1a26;
+      --ink: #eef6f7;
+      --muted: #93aeb8;
+      --border: #9bd3db24;
+      --primary: #5cd4c5;
+      --primary-ink: #062120;
+      --codex: #6ee7d8;
+      --agy: #f2c879;
+      --remote: #8cbcff;
+      --success: #7fd4a8;
+      --warning: #f2c879;
+      --error: #f39a9a;
+      --shadow: 0 16px 36px -18px #000000a6;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); display: flex; flex-direction: column; }
+    button, input, textarea, select { font: inherit; color: inherit; }
+    .mono { font-family: var(--mono); }
+
+    /* 极简顶栏 */
+    header {
+      position: sticky; top: 0; z-index: 20; height: 56px; padding: 0 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      backdrop-filter: blur(12px);
+    }
+    .h-left, .h-right, .chips { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .room-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .icon-btn {
+      width: 34px; height: 34px; border-radius: 9px; border: 1px solid transparent; background: transparent;
+      cursor: pointer; display: grid; place-items: center; color: var(--muted);
+    }
+    .icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+    .pill-btn {
+      padding: 6px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+      font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      transition: border-color .15s, background .15s;
+    }
+    .pill-btn:hover { border-color: var(--primary); }
+    .pill-btn.ghost { background: transparent; color: var(--muted); }
+    .pill-btn.ghost:hover { color: var(--ink); }
+    .member-chip {
+      font-size: 12px; color: var(--muted); background: var(--surface-2); padding: 3px 10px;
+      border-radius: 999px; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+    /* 主体骨架 */
+    .shell { flex: 1; display: flex; min-height: 0; position: relative; }
+    aside.history {
+      width: 248px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--sidebar);
+      padding: 14px 12px; display: flex; flex-direction: column; gap: 12px;
+    }
+    aside.history.hidden { display: none; }
+    .room-item {
+      padding: 9px 10px; border-radius: 10px; cursor: pointer; font-size: 13px;
+      display: flex; flex-direction: column; gap: 2px; border: 1px solid transparent;
+    }
+    .room-item:hover { background: var(--surface-2); }
+    .room-item.active { background: var(--surface); border-color: var(--border); font-weight: 600; }
+    .room-cwd { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* 居中清爽对话区 */
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .chat-scroll { flex: 1; overflow-y: auto; padding: 28px 20px 18px; }
+    .chat-inner { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+    .welcome { text-align: center; padding: 48px 16px 24px; }
+    .welcome h1 { font-size: 26px; font-weight: 600; margin: 12px 0 8px; letter-spacing: -0.02em; }
+    .welcome p { color: var(--muted); max-width: 480px; margin: 0 auto; font-size: 14px; }
+
+    .msg-user { display: flex; justify-content: flex-end; }
+    .msg-user-bubble {
+      max-width: 82%; padding: 10px 16px; border-radius: 18px 18px 4px 18px;
+      background: var(--primary); color: var(--primary-ink); white-space: pre-wrap; word-break: break-word;
+    }
+    .msg-agent { display: flex; align-items: flex-start; gap: 12px; }
+    .avatar {
+      width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
+      font-size: 12px; font-weight: 700; margin-top: 2px;
+    }
+    .msg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .msg-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .msg-head strong { color: var(--ink); font-size: 13px; }
+    .msg-text { word-break: break-word; line-height: 1.65; }
+    .md-body > *:first-child { margin-top: 0; }
+    .md-body > *:last-child { margin-bottom: 0; }
+    .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+      margin: 16px 0 8px; font-weight: 650; line-height: 1.35; color: var(--ink); letter-spacing: -0.01em;
+    }
+    .md-body h1 { font-size: 19px; }
+    .md-body h2 { font-size: 17px; }
+    .md-body h3 { font-size: 15px; }
+    .md-body h4 { font-size: 14px; }
+    .md-body p { margin: 8px 0; }
+    .md-body hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+    .md-body ul, .md-body ol { margin: 8px 0; padding-left: 20px; }
+    .md-body li { margin: 4px 0; }
+    .md-body li > ul, .md-body li > ol { margin: 4px 0; }
+    .md-body blockquote {
+      margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--primary);
+      background: var(--surface-2); border-radius: 0 8px 8px 0; color: var(--muted);
+    }
+    .md-body code {
+      font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius: 5px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .md-body pre {
+      margin: 10px 0; padding: 12px 14px; border-radius: 10px; overflow-x: auto;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .md-body pre code { padding: 0; border: none; background: transparent; font-size: 12px; line-height: 1.55; }
+    .md-body .md-table-wrap { overflow-x: auto; margin: 12px 0; border-radius: 10px; border: 1px solid var(--border); }
+    .md-body table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); }
+    .md-body th, .md-body td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+    .md-body th { background: var(--surface-2); font-weight: 600; color: var(--ink); white-space: nowrap; }
+    .md-body tr:last-child td { border-bottom: none; }
+    .md-body a { color: var(--primary); text-decoration: none; }
+    .md-body a:hover { text-decoration: underline; }
+    .md-img-wrap {
+      display: block; margin: 10px 0; padding: 10px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border); max-width: 100%;
+    }
+    .md-img-wrap img {
+      display: block; max-width: 100%; max-height: 460px; border-radius: 8px; object-fit: contain;
+    }
+    .md-img-cap {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 6px; font-size: 12px; color: var(--muted);
+    }
+
+    /* 自然内联卡片（审批、澄清、代码折叠、并行对比） */
+    .inline-card {
+      margin-top: 6px; padding: 14px 16px; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px;
+    }
+    .inline-card.warn { border-color: color-mix(in srgb, var(--warning) 60%, var(--border)); }
+    .live-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+      background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; color: var(--muted);
+    }
+    .typing-dots { display: inline-flex; gap: 3px; align-items: center; }
+    .typing-dots i {
+      width: 5px; height: 5px; border-radius: 50%; background: var(--primary); display: block;
+      animation: livePulse 1.2s infinite ease-in-out;
+    }
+    .typing-dots i:nth-child(2) { animation-delay: .18s; }
+    .typing-dots i:nth-child(3) { animation-delay: .36s; }
+    @keyframes livePulse { 0%, 80%, 100% { opacity: .25; transform: scale(.75); } 40% { opacity: 1; transform: scale(1); } }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      padding: 7px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .btn.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); }
+    .btn.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, var(--border)); background: transparent; }
+    .btn:disabled { opacity: .5; cursor: default; }
+
+    /* 底部悬浮输入框 */
+    .composer-wrap { padding: 8px 20px 20px; }
+    .composer {
+      max-width: 780px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 12px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px;
+    }
+    .composer textarea {
+      width: 100%; border: none; outline: none; resize: none; background: transparent;
+      min-height: 26px; max-height: 150px; line-height: 1.55;
+    }
+    .composer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .chip-at {
+      padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--surface-2);
+      font-size: 12px; color: var(--muted); cursor: pointer;
+    }
+    .chip-at:hover { color: var(--ink); border-color: var(--border); }
+
+    /* 右侧滑出抽屉（默认完全收起） */
+    .drawer-backdrop {
+      position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 50%, transparent);
+    }
+    .drawer-backdrop.hidden, .drawer.hidden { display: none; }
+    .drawer {
+      position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(440px, 100vw);
+      background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--shadow);
+      display: flex; flex-direction: column;
+    }
+    .drawer-head {
+      height: 56px; padding: 0 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .dtabs { display: flex; gap: 4px; }
+    .dtab {
+      padding: 6px 11px; border-radius: 8px; border: none; background: transparent;
+      font-size: 12px; font-weight: 500; color: var(--muted); cursor: pointer;
+    }
+    .dtab.active { background: var(--surface-2); color: var(--ink); }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; font-size: 12px; }
+    .dpanel.hidden { display: none; }
+    .box {
+      padding: 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    pre.code {
+      margin: 0; padding: 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; overflow-x: auto; white-space: pre-wrap; max-height: 220px;
+    }
+    .field {
+      width: 100%; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); font-size: 12px;
+    }
+    .status-tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); }
+    .status-tag.stale { color: var(--warning); border-color: var(--warning); }
+    .status-tag.ok { color: var(--success); border-color: var(--success); }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 60; padding: 9px 14px; border-radius: 10px;
+      background: var(--ink); color: var(--bg); font-size: 12px; display: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="h-left">
+      <button id="btnToggleHistory" class="icon-btn" title="切换协作空间列表">☰</button>
+      <div id="roomTitle" class="room-title">加载中…</div>
+      <div id="memberChips" class="chips"></div>
+    </div>
+    <div class="h-right">
+      <button id="btnTheme" class="icon-btn" title="切换浅色/深色主题">◐</button>
+      <button id="btnOpenArtifacts" class="pill-btn">成果 <span id="artCount" class="mono">0</span></button>
+      <button id="btnOpenA2A" class="pill-btn ghost">A2A 与底层</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- 左侧可折叠会话列表 -->
+    <aside id="historySidebar" class="history hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:12px;font-weight:600;color:var(--muted);">协作空间</span>
+        <button id="btnNewRoom" class="btn" style="padding:4px 10px;">+ 新建</button>
+      </div>
+      <div id="newRoomForm" class="box" style="display:none;">
+        <input id="newRoomTitle" class="field" placeholder="空间主题（如：修复认证刷新）" />
+        <input id="newRoomCwd" class="field mono" placeholder="工作目录（留空沿用当前仓库）" />
+        <div class="card-actions">
+          <button id="btnCreateRoomSubmit" class="btn primary">创建</button>
+          <button id="btnCreateRoomCancel" class="btn">取消</button>
+        </div>
+      </div>
+      <div id="roomList" style="display:flex;flex-direction:column;gap:4px;overflow-y:auto;"></div>
+    </aside>
+
+    <!-- 中央清爽主对话 -->
+    <main>
+      <div id="chatScroll" class="chat-scroll">
+        <div id="chatStream" class="chat-inner"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea id="composerInput" rows="1" placeholder="直接说你的需求，或用 @codex / @agy 指定协作者…"></textarea>
+          <div class="composer-bar">
+            <div class="chips" style="flex-wrap:wrap;gap:6px;">
+              <button class="chip-at" data-at="@codex ">@codex</button>
+              <button class="chip-at" data-at="@agy ">@agy</button>
+              <select id="policySelect" class="field" style="width:auto;padding:4px 8px;border-radius:999px;">
+                <option value="write">默认协作（自动放行）</option>
+                <option value="ask">高危审批（ask）</option>
+                <option value="readonly">只读讨论（readonly）</option>
+              </select>
+              <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                <input id="interruptChk" type="checkbox" /> 打断当前轮
+              </label>
+              <button id="btnParallelLaunch" class="chip-at" title="为 Codex 与 Antigravity 分别开隔离 Git Worktree 并行实现">∥ 双 Worktree 并行</button>
+            </div>
+            <div class="chips" style="gap:6px;">
+              <button id="btnStopActive" class="btn danger" style="display:none;">停止当前回合</button>
+              <button id="btnSend" class="btn primary">发送</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 右侧滑出抽屉（平时完全隐藏） -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="sideDrawer" class="drawer hidden">
+    <div class="drawer-head">
+      <div class="dtabs">
+        <button class="dtab active" data-dtab="artifacts">交付成果</button>
+        <button class="dtab" data-dtab="a2a">A2A 互通</button>
+        <button class="dtab" data-dtab="system">底层与遥测</button>
+      </div>
+      <button id="btnCloseDrawer" class="icon-btn">✕</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Tab 1: 交付成果 -->
+      <div id="dpanel-artifacts" class="dpanel">
+        <div id="artifactList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
+
+      <!-- Tab 2: A2A 1.0 双向互通 -->
+      <div id="dpanel-a2a" class="dpanel hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>对外发布（A2A 1.0 Server）</strong>
+            <span class="status-tag ok">/.well-known/agent-card.json</span>
+          </div>
+          <pre id="agentCardPreview" class="code">正在加载 Agent Card…</pre>
+          <div class="card-actions">
+            <button id="btnTestA2A" class="btn primary">用测试调用方发起流式任务</button>
+            <button id="btnResubA2A" class="btn" disabled>断开并重订阅</button>
+          </div>
+          <div id="a2aCallerLog" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+
+        <div class="box">
+          <strong>邀请远端 A2A 专家入群（Outbound）</strong>
+          <input id="remoteCardUrl" class="field mono" placeholder="远端 Agent Card URL（如 https://.../.well-known/agent-card.json）" />
+          <label style="color:var(--muted);display:flex;align-items:center;gap:6px;">
+            <input id="allowPrivateChk" type="checkbox" /> 允许本机/私网测试地址（显式例外）
+          </label>
+          <button id="btnDiscoverCard" class="btn">1. 拉取并校验 Agent Card</button>
+          <div id="discoverResult" style="display:none;flex-direction:column;gap:8px;">
+            <pre id="discoverPreview" class="code"></pre>
+            <button id="btnConfirmMount" class="btn primary">2. 我已确认端点与权限，拉入当前房间</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: 底层控制面与 v1 遥测 -->
+      <div id="dpanel-system" class="dpanel hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>底层抓包与性能分析（v1 完整保留）</strong>
+            <a href="/telemetry" target="_blank" class="btn primary" style="text-decoration:none;">打开完整遥测看板 ↗</a>
+          </div>
+          <div style="color:var(--muted);">所有 ACP 会话的 NDJSON 抓包、缓存命中率与 TTFT 分析仍实时写入 traces/ 目录。</div>
+        </div>
+
+        <div class="box">
+          <strong>在线 IDE Bridge 会话（Codex / Antigravity MCP）</strong>
+          <div id="bridgeList" style="color:var(--muted);">暂无外部 IDE Bridge 注册。</div>
+        </div>
+
+        <div class="box">
+          <strong>实时事件流（游标 <span id="seqCursor" class="mono">0</span>）</strong>
+          <pre id="eventLog" class="code">等待事件…</pre>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const state = {
+      rooms: [],
+      activeRoomId: null,
+      snapshot: null,
+      liveRuns: new Map(),
+      es: null,
+      lastSeq: 0,
+      discoveredCard: null,
+      lastA2ATaskId: null,
+      a2aAbortCtrl: null,
+    };
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window.__t);
+      window.__t = setTimeout(() => { el.style.display = "none"; }, 3000);
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function buildAssetImageUrl(rawSrc) {
+      const src = String(rawSrc || "").trim();
+      if (/^https?:\/\//i.test(src)) return src;
+      if (!state.activeRoomId) return "";
+      return `/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/file?path=${encodeURIComponent(src)}`;
+    }
+
+    function renderImageCard(alt, rawSrc) {
+      const url = buildAssetImageUrl(rawSrc);
+      if (!url) return esc(alt || rawSrc);
+      const safeAlt = esc(alt || "图片预览");
+      return `<span class="md-img-wrap"><a href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${safeAlt}" loading="lazy" /></a><span class="md-img-cap"><span>${safeAlt}</span><a href="${url}" target="_blank" rel="noopener noreferrer">新窗口查看大图 ↗</a></span></span>`;
+    }
+
+    /**
+     * 零依赖安全 Markdown 渲染器：先转义再解析，支持标题、粗体/斜体、行内代码、代码块、GFM 表格、列表、引用、分割线与本地图片内嵌预览
+     */
+    function renderInlineMd(raw) {
+      const codeSlots = [];
+      let s = esc(raw).replace(/`([^`\n]+)`/g, (_, code) => {
+        const idx = codeSlots.push(`<code>${code}</code>`) - 1;
+        return `\u0000CODE${idx}\u0000`;
+      });
+      // 标准 Markdown 图片 ![alt](src)
+      s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
+        const idx = codeSlots.push(renderImageCard(alt, src)) - 1;
+        return `\u0000CODE${idx}\u0000`;
+      });
+      // 指向本地或远程图片文件的 Markdown 链接 [label](path.png/jpg/svg/webp/gif) 直接内嵌预览
+      s = s.replace(/\[([^\]]+)\]\(([^)\s]+\.(?:png|jpe?g|webp|gif|svg))\)/gi, (_, alt, src) => {
+        const idx = codeSlots.push(renderImageCard(alt, src)) - 1;
+        return `\u0000CODE${idx}\u0000`;
+      });
+      // 安全外部链接（仅允许 http/https）
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      // 粗体与斜体
+      s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+      s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSlots[Number(i)] || "");
+      return s;
+    }
+
+    function renderMarkdown(md) {
+      const text = String(md ?? "").replace(/\r\n/g, "\n");
+      const fenceSlots = [];
+      const masked = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const cls = lang ? ` class="lang-${esc(lang)}"` : "";
+        const idx = fenceSlots.push(`<pre><code${cls}>${esc(code.replace(/\n$/, ""))}</code></pre>`) - 1;
+        return `\n\u0000FENCE${idx}\u0000\n`;
+      });
+
+      const lines = masked.split("\n");
+      const out = [];
+      let i = 0;
+
+      const isTableSep = (line) => /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
+      const splitTableRow = (line) => {
+        const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+        return trimmed.split("|").map((c) => c.trim());
+      };
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (!trimmed) {
+          i++;
+          continue;
+        }
+
+        // 围栏代码块占位还原
+        const fenceMatch = trimmed.match(/^\u0000FENCE(\d+)\u0000$/);
+        if (fenceMatch) {
+          out.push(fenceSlots[Number(fenceMatch[1])] || "");
+          i++;
+          continue;
+        }
+
+        // 分割线
+        if (/^([-*_])\1{2,}$/.test(trimmed)) {
+          out.push("<hr />");
+          i++;
+          continue;
+        }
+
+        // 标题 # ~ ####
+        const hMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          const level = hMatch[1].length;
+          out.push(`<h${level}>${renderInlineMd(hMatch[2].trim())}</h${level}>`);
+          i++;
+          continue;
+        }
+
+        // 引用块
+        if (/^\s*>\s?/.test(line)) {
+          const qLines = [];
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+            i++;
+          }
+          out.push(`<blockquote>${qLines.map((l) => renderInlineMd(l)).join("<br />")}</blockquote>`);
+          continue;
+        }
+
+        // GFM 表格
+        if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+          const headers = splitTableRow(line);
+          const aligns = splitTableRow(lines[i + 1]).map((cell) => {
+            const left = cell.startsWith(":");
+            const right = cell.endsWith(":");
+            if (left && right) return "center";
+            if (right) return "right";
+            return "left";
+          });
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+            rows.push(splitTableRow(lines[i]));
+            i++;
+          }
+          const thHtml = headers
+            .map((h, idx) => `<th style="text-align:${aligns[idx] || "left"}">${renderInlineMd(h)}</th>`)
+            .join("");
+          const bodyHtml = rows
+            .map(
+              (r) =>
+                "<tr>" +
+                headers
+                  .map((_, idx) => `<td style="text-align:${aligns[idx] || "left"}">${renderInlineMd(r[idx] ?? "")}</td>`)
+                  .join("") +
+                "</tr>"
+            )
+            .join("");
+          out.push(`<div class="md-table-wrap"><table><thead><tr>${thHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`);
+          continue;
+        }
+
+        // 无序 / 有序列表
+        if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+          const isOrdered = /^\s*\d+\.\s+/.test(line);
+          const tag = isOrdered ? "ol" : "ul";
+          const items = [];
+          while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+            const itemText = lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, "");
+            items.push(`<li>${renderInlineMd(itemText)}</li>`);
+            i++;
+          }
+          out.push(`<${tag}>${items.join("")}</${tag}>`);
+          continue;
+        }
+
+        // 普通段落（合并连续非空行）
+        const pLines = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !/^\s*(#{1,4}\s|>\s?|([-*+]|\d+\.)\s|([-*_])\3{2,}$|\u0000FENCE\d+\u0000$)/.test(lines[i]) &&
+          !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+        ) {
+          pLines.push(renderInlineMd(lines[i]));
+          i++;
+        }
+        out.push(`<p>${pLines.join("<br />")}</p>`);
+      }
+
+      return out.join("");
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    // 主题切换
+    const savedTheme = localStorage.getItem("acp-hub-theme") || "light";
+    document.documentElement.dataset.theme = savedTheme;
+    $("btnTheme").addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      localStorage.setItem("acp-hub-theme", next);
+    });
+
+    // 抽屉控制
+    function openDrawer(tab) {
+      $("drawerBackdrop").classList.remove("hidden");
+      $("sideDrawer").classList.remove("hidden");
+      document.querySelectorAll(".dpanel").forEach((p) => p.classList.add("hidden"));
+      $("dpanel-" + tab).classList.remove("hidden");
+      document.querySelectorAll(".dtab").forEach((b) => b.classList.toggle("active", b.dataset.dtab === tab));
+      if (tab === "a2a") loadAgentCard();
+    }
+    function closeDrawer() {
+      $("drawerBackdrop").classList.add("hidden");
+      $("sideDrawer").classList.add("hidden");
+    }
+    $("btnOpenArtifacts").addEventListener("click", () => openDrawer("artifacts"));
+    $("btnOpenA2A").addEventListener("click", () => openDrawer("a2a"));
+    $("btnCloseDrawer").addEventListener("click", closeDrawer);
+    $("drawerBackdrop").addEventListener("click", closeDrawer);
+    document.querySelectorAll(".dtab").forEach((b) => b.addEventListener("click", () => openDrawer(b.dataset.dtab)));
+    $("btnToggleHistory").addEventListener("click", () => $("historySidebar").classList.toggle("hidden"));
+
+    // 房间加载与渲染
+    async function loadRooms() {
+      const data = await api("/api/v2/rooms");
+      state.rooms = data.rooms || [];
+      if (state.rooms.length === 0) {
+        const created = await api("/api/v2/rooms", { method: "POST", body: JSON.stringify({ title: "默认协作空间" }) });
+        state.rooms = [created.room];
+      }
+      renderRoomList();
+      renderBridgeSessions(data.bridgeSessions || []);
+      if (!state.activeRoomId || !state.rooms.some((r) => r.id === state.activeRoomId)) {
+        await selectRoom(state.rooms[0].id);
+      }
+    }
+
+    function renderRoomList() {
+      const box = $("roomList");
+      box.innerHTML = state.rooms
+        .map(
+          (r) => `
+          <div class="room-item ${r.id === state.activeRoomId ? "active" : ""}" data-room="${esc(r.id)}">
+            <div>${esc(r.title)}</div>
+            <div class="room-cwd mono">${esc(r.cwd)}</div>
+          </div>`
+        )
+        .join("");
+      box.querySelectorAll(".room-item").forEach((el) => {
+        el.addEventListener("click", () => selectRoom(el.dataset.room));
+      });
+    }
+
+    function syncLiveRunsFromSnapshot(snap) {
+      const activeIds = new Set(
+        (snap?.runs || []).filter((r) => r.status === "running" || r.status === "queued").map((r) => r.id)
+      );
+      for (const id of Array.from(state.liveRuns.keys())) {
+        if (!activeIds.has(id)) state.liveRuns.delete(id);
+      }
+      for (const lr of snap?.liveRuns || []) {
+        state.liveRuns.set(lr.runId, { ...lr });
+      }
+    }
+
+    async function selectRoom(roomId) {
+      state.activeRoomId = roomId;
+      state.liveRuns.clear();
+      renderRoomList();
+      const snap = await api(`/api/v2/rooms/${encodeURIComponent(roomId)}/snapshot`);
+      state.snapshot = snap;
+      syncLiveRunsFromSnapshot(snap);
+      state.lastSeq = snap.latestSeq || 0;
+      $("seqCursor").textContent = String(state.lastSeq);
+      renderAll();
+      connectRoomSse(roomId, state.lastSeq);
+    }
+
+    function connectRoomSse(roomId, sinceSeq) {
+      if (state.es) state.es.close();
+      const es = new EventSource(`/api/v2/events?roomId=${encodeURIComponent(roomId)}&sinceSeq=${sinceSeq}`);
+      state.es = es;
+
+      // 实时流式输出增量（内存事件，不频繁重拉快照）
+      es.addEventListener("run.delta", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          const p = ev.payload;
+          if (!p?.runId) return;
+          state.liveRuns.set(p.runId, { ...p });
+          if (state.snapshot) renderChatStream(state.snapshot);
+        } catch {}
+      });
+
+      const onAny = (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          if (ev.seq) {
+            state.lastSeq = Math.max(state.lastSeq, ev.seq);
+            $("seqCursor").textContent = String(state.lastSeq);
+            const log = $("eventLog");
+            const line = `[#${ev.seq}] ${ev.type} ${JSON.stringify(ev.payload).slice(0, 140)}`;
+            log.textContent = (log.textContent === "等待事件…" ? "" : log.textContent + "\n") + line;
+          }
+          if (ev.type === "run.tool_call" && ev.payload?.runId) {
+            const prev = state.liveRuns.get(ev.payload.runId) || {
+              runId: ev.payload.runId,
+              participantId: ev.payload.participantId,
+              participantName: ev.payload.participantId === "codex" ? "Codex" : ev.payload.participantId === "agy" ? "Antigravity" : ev.payload.participantId,
+              text: "",
+              toolCount: 0,
+              startedAt: Date.now(),
+            };
+            prev.lastTool = ev.payload.title || ev.payload.kind || "tool";
+            prev.toolCount = (prev.toolCount || 0) + 1;
+            state.liveRuns.set(ev.payload.runId, prev);
+            if (state.snapshot) renderChatStream(state.snapshot);
+            return;
+          }
+          if (["run.completed", "run.cancelled", "run.failed"].includes(ev.type) && ev.payload?.runId) {
+            state.liveRuns.delete(ev.payload.runId);
+          }
+          refreshSnapshotQuietly();
+        } catch {}
+      };
+      [
+        "message.created", "run.started", "run.running", "run.tool_call", "run.completed", "run.cancelled", "run.failed",
+        "approval.requested", "approval.resolved", "artifact.created", "artifacts.marked_stale",
+        "task.status_changed", "participant.updated"
+      ].forEach((t) => es.addEventListener(t, onAny));
+    }
+
+    let refreshTimer = null;
+    function refreshSnapshotQuietly() {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(async () => {
+        if (!state.activeRoomId) return;
+        const snap = await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/snapshot`);
+        state.snapshot = snap;
+        syncLiveRunsFromSnapshot(snap);
+        renderAll();
+      }, 150);
+    }
+
+    function renderAll() {
+      const snap = state.snapshot;
+      if (!snap) return;
+      $("roomTitle").textContent = snap.room.title;
+
+      // 顶部参与者胶囊
+      $("memberChips").innerHTML = (snap.participants || [])
+        .filter((p) => p.kind !== "human")
+        .map((p) => {
+          const color = p.id === "codex" ? "var(--codex)" : p.id === "agy" ? "var(--agy)" : "var(--remote)";
+          return `<span class="member-chip"><span class="dot" style="background:${color}"></span>${esc(p.displayName)}</span>`;
+        })
+        .join("");
+
+      // 检查是否有运行中的 Run
+      const activeRun = (snap.runs || []).find((r) => r.status === "running" || r.status === "queued");
+      const stopBtn = $("btnStopActive");
+      if (activeRun) {
+        stopBtn.style.display = "inline-block";
+        stopBtn.dataset.runId = activeRun.id;
+      } else {
+        stopBtn.style.display = "none";
+      }
+
+      renderChatStream(snap);
+      renderArtifactsDrawer(snap.artifacts || []);
+      renderBridgeSessions(snap.bridgeSessions || []);
+    }
+
+    function renderChatStream(snap) {
+      const stream = $("chatStream");
+      const msgs = snap.messages || [];
+      const pendingApprovals = (snap.approvals || []).filter((a) => a.status === "pending");
+      const parallelRuns = (snap.runs || []).filter((r) => r.worktreePath && r.candidateOid);
+
+      const activeRuns = (snap.runs || []).filter((r) => r.status === "running" || r.status === "queued");
+
+      if (msgs.length === 0 && pendingApprovals.length === 0 && activeRuns.length === 0) {
+        stream.innerHTML = `
+          <div class="welcome">
+            <div class="member-chip" style="margin-bottom:10px;">Codex 与 Antigravity 已就绪 · 随时直接插话</div>
+            <h1>今天想一起解决什么问题？</h1>
+            <p>发一个需求，Codex 和 Antigravity 会像真实队友一样各自给出实现与观点；需要你拍板时会直接问你。协议细节和 A2A 互通都收在右上角。</p>
+          </div>`;
+        return;
+      }
+
+      let html = "";
+      for (const m of msgs) {
+        if (m.senderKind === "human") {
+          html += `<div class="msg-user"><div class="msg-user-bubble">${esc(m.content)}</div></div>`;
+        } else {
+          const color = m.senderId === "codex" ? "var(--codex)" : m.senderId === "agy" ? "var(--agy)" : "var(--remote)";
+          const toolsCount = m.meta?.toolCount || 0;
+          html += `
+            <div class="msg-agent">
+              <div class="avatar" style="background:color-mix(in srgb, ${color} 18%, var(--surface-2));color:${color};">${esc((m.senderName || "A")[0])}</div>
+              <div class="msg-body">
+                <div class="msg-head">
+                  <strong>${esc(m.senderName)}</strong>
+                  <span>${m.senderKind === "a2a_remote" ? "远端 A2A 专家" : toolsCount ? `调用了 ${toolsCount} 次工具` : "协作者"}</span>
+                </div>
+                <div class="msg-text md-body">${renderMarkdown(m.content)}</div>
+              </div>
+            </div>`;
+        }
+      }
+
+      // 实时运行中的 Agent 思考 / 工具进度 / 流式输出气泡
+      const participantNameMap = new Map((snap.participants || []).map((p) => [p.id, p.displayName]));
+      for (const r of activeRuns) {
+        const live = state.liveRuns.get(r.id);
+        const name = live?.participantName || participantNameMap.get(r.participantId) || r.participantId;
+        const color = r.participantId === "codex" ? "var(--codex)" : r.participantId === "agy" ? "var(--agy)" : "var(--remote)";
+        const statusDesc = r.status === "queued"
+          ? "排队等待上一位完成…"
+          : live?.lastTool
+            ? `正在执行：${live.lastTool}（第 ${live.toolCount || 1} 次工具调用）`
+            : "正在思考并组织回复…";
+        html += `
+          <div class="msg-agent">
+            <div class="avatar" style="background:color-mix(in srgb, ${color} 18%, var(--surface-2));color:${color};">${esc(name[0] || "A")}</div>
+            <div class="msg-body">
+              <div class="msg-head">
+                <strong>${esc(name)}</strong>
+                <span class="live-pill">
+                  <span class="typing-dots"><i></i><i></i><i></i></span>
+                  <span>${esc(statusDesc)}</span>
+                </span>
+              </div>
+              ${live?.text ? `<div class="msg-text md-body">${renderMarkdown(live.text)}</div>` : ""}
+            </div>
+          </div>`;
+      }
+
+      // 挂起的权限审批或澄清（自然融入对话流底部）
+      for (const apr of pendingApprovals) {
+        html += `
+          <div class="inline-card warn">
+            <div style="font-weight:600;color:var(--warning);">${apr.kind === "permission" ? "需要你的操作审批" : "需要你拍板确认"}</div>
+            <div>${esc(apr.prompt)}</div>
+            <div class="card-actions">
+              <button class="btn primary" data-apr-ok="${esc(apr.id)}">批准继续</button>
+              <button class="btn danger" data-apr-deny="${esc(apr.id)}">拒绝</button>
+            </div>
+          </div>`;
+      }
+
+      // 若存在 M3 并行 Worktree 候选提交，展示极简对比与一键合并卡
+      if (parallelRuns.length > 0) {
+        html += `
+          <div class="inline-card">
+            <div style="font-weight:600;">并行 Worktree 候选方案（可安全基线合并）</div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
+              ${parallelRuns
+                .map(
+                  (r) => `
+                  <div class="box">
+                    <div style="display:flex;justify-content:space-between;"><strong>${esc(r.participantId)}</strong><span class="mono">${esc((r.candidateOid || "").slice(0, 7))}</span></div>
+                    <div class="mono" style="color:var(--muted);font-size:11px;">${esc(r.worktreePath)}</div>
+                    <button class="btn primary" data-merge-run="${esc(r.id)}">校验基线并合并</button>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>`;
+      }
+
+      stream.innerHTML = html;
+
+      stream.querySelectorAll("[data-apr-ok]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          await api(`/api/v2/approvals/${encodeURIComponent(b.dataset.aprOk)}/resolve`, {
+            method: "POST",
+            body: JSON.stringify({ approved: true }),
+          });
+          showToast("已批准继续执行");
+          refreshSnapshotQuietly();
+        });
+      });
+      stream.querySelectorAll("[data-apr-deny]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          await api(`/api/v2/approvals/${encodeURIComponent(b.dataset.aprDeny)}/resolve`, {
+            method: "POST",
+            body: JSON.stringify({ approved: false }),
+          });
+          showToast("已拒绝该操作");
+          refreshSnapshotQuietly();
+        });
+      });
+      stream.querySelectorAll("[data-merge-run]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          try {
+            const res = await api(`/api/v2/runs/${encodeURIComponent(b.dataset.mergeRun)}/merge`, {
+              method: "POST",
+              body: JSON.stringify({ mode: "auto" }),
+            });
+            showToast(res.message || "合并成功");
+            refreshSnapshotQuietly();
+          } catch (err) {
+            showToast("合并被阻断：" + err.message);
+          }
+        });
+      });
+
+      const sc = $("chatScroll");
+      sc.scrollTop = sc.scrollHeight;
+    }
+
+    function renderArtifactsDrawer(artifacts) {
+      $("artCount").textContent = String(artifacts.length);
+      const box = $("artifactList");
+      if (artifacts.length === 0) {
+        box.innerHTML = `<div class="box" style="color:var(--muted);">当前对话还没有产出物。</div>`;
+        return;
+      }
+      box.innerHTML = artifacts
+        .map(
+          (a) => `
+          <details class="box" data-art-id="${esc(a.id)}">
+            <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span class="mono"><strong>${esc(a.name)}</strong> v${a.version}</span>
+              <span class="status-tag ${a.status === "stale" ? "stale" : "ok"}">${a.status === "stale" ? "已过期" : esc(a.kind)}</span>
+            </summary>
+            <div style="color:var(--muted);">${esc(a.summary || "")}</div>
+            <pre class="code" id="art-body-${esc(a.id)}">点击加载内容…</pre>
+          </details>`
+        )
+        .join("");
+
+      box.querySelectorAll("details[data-art-id]").forEach((d) => {
+        d.addEventListener("toggle", async () => {
+          if (!d.open) return;
+          const id = d.dataset.artId;
+          const pre = $("art-body-" + id);
+          try {
+            const data = await api(`/api/v2/artifacts/${encodeURIComponent(id)}`);
+            pre.textContent = data.content || "(空)";
+          } catch (err) {
+            pre.textContent = "加载失败: " + err.message;
+          }
+        });
+      });
+    }
+
+    function renderBridgeSessions(list) {
+      const el = $("bridgeList");
+      if (!list.length) {
+        el.textContent = "暂无外部 IDE Bridge 注册（当 Codex 或 Antigravity 调用 MCP 时会自动上报）。";
+        return;
+      }
+      el.innerHTML = list
+        .map(
+          (s) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
+            <div><strong class="mono">${esc(s.sessionId)}</strong> (${esc(s.agent)}) · ${s.busy ? "运行中" : "空闲"}</div>
+            <button class="btn danger" data-bc="${esc(s.bridgeInstanceId)}" data-bs="${esc(s.sessionId)}">取消</button>
+          </div>`
+        )
+        .join("");
+      el.querySelectorAll("[data-bc]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          await api(`/api/v2/bridge-sessions/${encodeURIComponent(b.dataset.bc)}/${encodeURIComponent(b.dataset.bs)}/cancel`, { method: "POST", body: "{}" });
+          showToast("已向 IDE Bridge 下发取消指令");
+        });
+      });
+    }
+
+    // 发送消息、取消与并行
+    async function sendMessage() {
+      const inp = $("composerInput");
+      const content = inp.value.trim();
+      if (!content || !state.activeRoomId) return;
+      inp.value = "";
+      try {
+        await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/messages`, {
+          method: "POST",
+          body: JSON.stringify({
+            content,
+            policy: $("policySelect").value,
+            mode: $("interruptChk").checked ? "interrupt" : "queue",
+          }),
+        });
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("发送失败：" + err.message);
+      }
+    }
+
+    $("btnSend").addEventListener("click", sendMessage);
+    $("composerInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+    document.querySelectorAll(".chip-at[data-at]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const inp = $("composerInput");
+        inp.value = b.dataset.at + inp.value;
+        inp.focus();
+      });
+    });
+
+    $("btnStopActive").addEventListener("click", async (e) => {
+      const runId = e.target.dataset.runId;
+      if (!runId) return;
+      await api(`/api/v2/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: "{}" });
+      showToast("已请求中止当前回合");
+    });
+
+    $("btnParallelLaunch").addEventListener("click", async () => {
+      const inp = $("composerInput");
+      const prompt = inp.value.trim();
+      if (!prompt) {
+        showToast("请先在输入框填写要并行实现的任务描述");
+        inp.focus();
+        return;
+      }
+      inp.value = "";
+      try {
+        await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/parallel`, {
+          method: "POST",
+          body: JSON.stringify({ prompt }),
+        });
+        showToast("已为 Codex 与 Antigravity 派生隔离 Worktree 并行运行");
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("并行启动失败：" + err.message);
+      }
+    });
+
+    // 新建空间
+    $("btnNewRoom").addEventListener("click", () => { $("newRoomForm").style.display = "flex"; });
+    $("btnCreateRoomCancel").addEventListener("click", () => { $("newRoomForm").style.display = "none"; });
+    $("btnCreateRoomSubmit").addEventListener("click", async () => {
+      const title = $("newRoomTitle").value.trim() || "新协作空间";
+      const cwd = $("newRoomCwd").value.trim() || undefined;
+      const { room } = await api("/api/v2/rooms", { method: "POST", body: JSON.stringify({ title, cwd }) });
+      $("newRoomForm").style.display = "none";
+      $("newRoomTitle").value = "";
+      await loadRooms();
+      await selectRoom(room.id);
+    });
+
+    // ==================== A2A 抽屉真实联调 ====================
+    async function loadAgentCard() {
+      try {
+        const res = await fetch("/.well-known/agent-card.json");
+        const card = await res.json();
+        $("agentCardPreview").textContent = JSON.stringify(card, null, 2);
+      } catch (err) {
+        $("agentCardPreview").textContent = "加载 Agent Card 失败: " + err.message;
+      }
+    }
+
+    function appendA2ALog(text) {
+      const box = $("a2aCallerLog");
+      const div = document.createElement("div");
+      div.className = "mono";
+      div.style.cssText = "padding:6px 8px;border-radius:8px;background:var(--bg);border:1px solid var(--border);";
+      div.textContent = text;
+      box.prepend(div);
+    }
+
+    async function consumeA2AStream(bodyObj) {
+      if (state.a2aAbortCtrl) state.a2aAbortCtrl.abort();
+      const ctrl = new AbortController();
+      state.a2aAbortCtrl = ctrl;
+      const res = await fetch("/a2a", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "A2A-Version": "1.0" },
+        body: JSON.stringify(bodyObj),
+        signal: ctrl.signal,
+      });
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const p of parts) {
+          const dataLine = p.split("\n").find((l) => l.startsWith("data:"));
+          if (!dataLine) continue;
+          try {
+            const parsed = JSON.parse(dataLine.slice(5).trim());
+            const taskObj = parsed?.result?.task || parsed?.result;
+            if (taskObj?.id) {
+              state.lastA2ATaskId = taskObj.id;
+              $("btnResubA2A").disabled = false;
+            }
+            appendA2ALog(JSON.stringify(parsed.result || parsed).slice(0, 180));
+          } catch {}
+        }
+      }
+    }
+
+    $("btnTestA2A").addEventListener("click", () => {
+      consumeA2AStream({
+        jsonrpc: "2.0",
+        id: "demo-" + Date.now(),
+        method: "SendStreamingMessage",
+        params: {
+          message: {
+            messageId: "msg-" + Date.now(),
+            role: "ROLE_USER",
+            parts: [{ text: "来自外部 A2A 测试客户端：请简要汇报当前仓库结构。" }],
+          },
+          metadata: { roomId: state.activeRoomId },
+        },
+      }).catch((e) => {
+        if (e.name !== "AbortError") appendA2ALog("流中断: " + e.message);
+      });
+    });
+
+    $("btnResubA2A").addEventListener("click", () => {
+      if (!state.lastA2ATaskId) return;
+      if (state.a2aAbortCtrl) {
+        state.a2aAbortCtrl.abort();
+        state.a2aAbortCtrl = null;
+        appendA2ALog("已模拟断开 SSE，正在调用 SubscribeToTask 重连…");
+      }
+      consumeA2AStream({
+        jsonrpc: "2.0",
+        id: "resub-" + Date.now(),
+        method: "SubscribeToTask",
+        params: { id: state.lastA2ATaskId },
+      }).catch((e) => {
+        if (e.name !== "AbortError") appendA2ALog("重订阅结束: " + e.message);
+      });
+    });
+
+    $("btnDiscoverCard").addEventListener("click", async () => {
+      const url = $("remoteCardUrl").value.trim();
+      if (!url) return showToast("请输入远端 Agent Card URL");
+      try {
+        const data = await api("/api/v2/a2a/discover", {
+          method: "POST",
+          body: JSON.stringify({ url, allowPrivate: $("allowPrivateChk").checked }),
+        });
+        state.discoveredCard = { url, card: data.card };
+        $("discoverPreview").textContent = JSON.stringify(data.card, null, 2);
+        $("discoverResult").style.display = "flex";
+      } catch (err) {
+        showToast("拉取失败：" + err.message);
+      }
+    });
+
+    $("btnConfirmMount").addEventListener("click", async () => {
+      if (!state.discoveredCard) return;
+      try {
+        await api("/api/v2/a2a/mount", {
+          method: "POST",
+          body: JSON.stringify({
+            roomId: state.activeRoomId,
+            cardUrl: state.discoveredCard.url,
+            displayName: state.discoveredCard.card.name || "远端专家",
+            confirmed: true,
+            allowPrivate: $("allowPrivateChk").checked,
+          }),
+        });
+        showToast("已将远端 A2A 专家拉入当前房间");
+        $("discoverResult").style.display = "none";
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("挂载失败：" + err.message);
+      }
+    });
+
+    loadRooms().catch((err) => showToast("初始化失败：" + err.message));
+  </script>
+</body>
+</html>

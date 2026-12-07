@@ -27,10 +27,19 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { HubStore } from "../src/runtime/store.mjs";
+import { HubAuth } from "../src/runtime/auth.mjs";
+import { RoomRuntime } from "../src/runtime/room-runtime.mjs";
+import { createV2HttpHandler } from "../src/runtime/http-v2.mjs";
+import { WorktreeManager } from "../src/runtime/worktree-manager.mjs";
+import { A2AServer } from "../src/a2a/server.mjs";
+import { A2AClient } from "../src/a2a/client.mjs";
 
 const MONITOR_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(MONITOR_DIR, "..");
 const TRACES_DIR = path.join(ROOT_DIR, "traces");
+const DATA_DIR = path.join(ROOT_DIR, "data");
+const HUB_HTML_PATH = path.join(MONITOR_DIR, "hub.html");
 const HTML_PATH = path.join(MONITOR_DIR, "monitor.html");
 const MODELS_CONFIG_PATH = path.join(ROOT_DIR, "acp-models.json");
 
@@ -762,12 +771,53 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-const server = http.createServer((req, res) => {
+// ==================== 初始化 v2 Room Runtime / A2A 1.0 / Worktree ====================
+const hubStore = new HubStore({ dataDir: DATA_DIR });
+const hubAuth = new HubAuth({ dataDir: DATA_DIR });
+const hubRuntime = new RoomRuntime({ store: hubStore });
+const a2aClient = new A2AClient({ store: hubStore, runtime: hubRuntime });
+const worktreeManager = new WorktreeManager({ dataDir: DATA_DIR, store: hubStore, runtime: hubRuntime });
+hubRuntime.invokeRemoteA2A = (opts) => a2aClient.invokeRemoteParticipant(opts);
+hubRuntime.worktreeManager = worktreeManager;
+const a2aServer = new A2AServer({ runtime: hubRuntime, store: hubStore, baseUrl: `http://127.0.0.1:${PORT}` });
+const handleV2Request = createV2HttpHandler({
+  runtime: hubRuntime,
+  store: hubStore,
+  auth: hubAuth,
+  a2aServer,
+  a2aClient,
+  worktreeManager,
+});
+hubRuntime.ensureDefaultRoom(ROOT_DIR);
+
+const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
 
+    if (!hubAuth.isLoopbackHost(req) && !url.pathname.startsWith("/.well-known/") && url.pathname !== "/a2a") {
+      sendJson(res, 403, { error: "Forbidden host" });
+      return;
+    }
+
+    // 优先交由 v2 路由（/api/v2/*、/.well-known/agent-card.json、/a2a）处理
+    if (await handleV2Request(req, res, url)) {
+      return;
+    }
+
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      const headers = { "Content-Type": "text/html; charset=utf-8" };
+      const cookie = hubAuth.issueBrowserSessionHeader(req);
+      if (cookie) headers["Set-Cookie"] = cookie;
+      res.writeHead(200, headers);
+      res.end(readFileSync(existsSync(HUB_HTML_PATH) ? HUB_HTML_PATH : HTML_PATH));
+      return;
+    }
+
+    if (req.method === "GET" && (url.pathname === "/telemetry" || url.pathname === "/telemetry.html")) {
+      const headers = { "Content-Type": "text/html; charset=utf-8" };
+      const cookie = hubAuth.issueBrowserSessionHeader(req);
+      if (cookie) headers["Set-Cookie"] = cookie;
+      res.writeHead(200, headers);
       res.end(readFileSync(HTML_PATH));
       return;
     }
@@ -858,8 +908,9 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`ACP 监控面板已启动: http://127.0.0.1:${PORT}`);
+  console.log(`acp-hub v2 服务已启动: http://127.0.0.1:${PORT} (遥测看板: /telemetry)`);
   console.log(`抓包目录: ${REAL_TRACES_DIR}`);
+  console.log(`数据目录: ${DATA_DIR}`);
   // 启动后后台预热摘要缓存与 agy 模型列表，保证浏览器首屏毫秒级打开
   setTimeout(() => {
     try {
@@ -868,3 +919,13 @@ server.listen(PORT, "127.0.0.1", () => {
     refreshAgyModelsAsync();
   }, 50);
 });
+
+async function gracefulShutdown() {
+  try {
+    await hubRuntime.shutdown();
+    hubStore.close();
+  } catch {}
+  process.exit(0);
+}
+process.on("SIGINT", gracefulShutdown);
+process.on("SIGTERM", gracefulShutdown);

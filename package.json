@@ -6,7 +6,8 @@
   "scripts": {
     "monitor": "node monitor/monitor.mjs --port 4318",
     "audit": "node skills/acp-telemetry-audit/analyze_failures.mjs",
-    "pipeline": "node src/orchestrator.mjs"
+    "pipeline": "node src/orchestrator.mjs",
+    "test": "node --test \"tests/*.test.mjs\""
   },
   "keywords": [],
   "author": "",
