@@ -193,9 +193,26 @@
     /* 底部悬浮输入框 */
     .composer-wrap { padding: 8px 20px 20px; }
     .composer {
+      position: relative;
       max-width: 780px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border);
       border-radius: 20px; padding: 12px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px;
     }
+    .mention-menu {
+      position: absolute; left: 14px; bottom: calc(100% + 8px); z-index: 25;
+      min-width: 240px; max-width: 340px; padding: 6px; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .mention-menu.hidden { display: none; }
+    .mention-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: 9px; border: none; background: transparent;
+      text-align: left; cursor: pointer; font-size: 13px; color: var(--ink);
+    }
+    .mention-item:hover, .mention-item.active { background: var(--surface-2); }
+    .mention-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .mention-id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .mention-tag { font-size: 11px; color: var(--muted); flex-shrink: 0; }
     .composer textarea {
       width: 100%; border: none; outline: none; resize: none; background: transparent;
       min-height: 26px; max-height: 150px; line-height: 1.55;
@@ -290,7 +307,8 @@
 
       <div class="composer-wrap">
         <div class="composer">
-          <textarea id="composerInput" rows="1" placeholder="直接说你的需求，或用 @codex / @agy 指定协作者…"></textarea>
+          <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="选择协作者"></div>
+          <textarea id="composerInput" rows="1" placeholder="直接说你的需求，输入 @ 唤起协作者菜单…"></textarea>
           <div class="composer-bar">
             <div class="chips" style="flex-wrap:wrap;gap:6px;">
               <button class="chip-at" data-at="@codex ">@codex</button>
@@ -993,9 +1011,135 @@
       }
     }
 
+    // @ 提及自动补全浮层（支持半角 @ 与中文全角 ＠，支持方向键/Enter/Tab/Esc/点击）
+    const mentionState = { open: false, items: [], index: 0, startPos: -1 };
+
+    function getMentionCandidates() {
+      const participants = (state.snapshot?.participants || []).filter((p) => p.kind !== "human");
+      const list = participants.map((p) => ({
+        id: p.id,
+        name: p.displayName || p.id,
+        role: p.kind === "a2a_remote" ? "远端 A2A" : "本地 ACP",
+        color: p.id === "codex" ? "var(--codex)" : p.id === "agy" ? "var(--agy)" : "var(--remote)",
+      }));
+      if (list.length === 0) {
+        list.push(
+          { id: "codex", name: "Codex", role: "本地 ACP", color: "var(--codex)" },
+          { id: "agy", name: "Antigravity", role: "本地 ACP", color: "var(--agy)" }
+        );
+      }
+      list.push({ id: "all", name: "全部协作者", role: "接力讨论", color: "var(--primary)" });
+      return list;
+    }
+
+    function closeMentionMenu() {
+      mentionState.open = false;
+      mentionState.items = [];
+      mentionState.startPos = -1;
+      $("mentionMenu").classList.add("hidden");
+    }
+
+    function applyMention(item) {
+      const inp = $("composerInput");
+      const cursor = inp.selectionStart ?? inp.value.length;
+      const before = inp.value.slice(0, mentionState.startPos);
+      const after = inp.value.slice(cursor);
+      const inserted = `@${item.id} `;
+      inp.value = before + inserted + after;
+      const nextPos = before.length + inserted.length;
+      inp.focus();
+      inp.setSelectionRange(nextPos, nextPos);
+      closeMentionMenu();
+    }
+
+    function renderMentionMenu() {
+      const menu = $("mentionMenu");
+      if (!mentionState.open || mentionState.items.length === 0) {
+        menu.classList.add("hidden");
+        return;
+      }
+      menu.innerHTML = mentionState.items
+        .map(
+          (item, idx) => `
+          <button type="button" class="mention-item ${idx === mentionState.index ? "active" : ""}" data-midx="${idx}">
+            <span class="mention-left">
+              <span class="dot" style="background:${item.color};width:8px;height:8px;border-radius:50%;flex-shrink:0;"></span>
+              <span><strong>${esc(item.name)}</strong> <span class="mention-id">@${esc(item.id)}</span></span>
+            </span>
+            <span class="mention-tag">${esc(item.role)}</span>
+          </button>`
+        )
+        .join("");
+      menu.classList.remove("hidden");
+      menu.querySelectorAll("[data-midx]").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          const item = mentionState.items[Number(btn.dataset.midx)];
+          if (item) applyMention(item);
+        });
+      });
+    }
+
+    function updateMentionMenu() {
+      const inp = $("composerInput");
+      const cursor = inp.selectionStart ?? inp.value.length;
+      const beforeCursor = inp.value.slice(0, cursor);
+      // 匹配行首或空白后的 @ / ＠ + 任意非空白前缀
+      const m = beforeCursor.match(/(?:^|\s)([@＠])([^\s@＠]*)$/);
+      if (!m) {
+        closeMentionMenu();
+        return;
+      }
+      const query = (m[2] || "").toLowerCase();
+      const atOffset = beforeCursor.length - m[2].length - 1;
+      const candidates = getMentionCandidates().filter(
+        (c) =>
+          !query ||
+          c.id.toLowerCase().includes(query) ||
+          c.name.toLowerCase().includes(query)
+      );
+      if (candidates.length === 0) {
+        closeMentionMenu();
+        return;
+      }
+      mentionState.open = true;
+      mentionState.startPos = atOffset;
+      mentionState.items = candidates;
+      if (mentionState.index >= candidates.length) mentionState.index = 0;
+      renderMentionMenu();
+    }
+
     $("btnSend").addEventListener("click", sendMessage);
+    $("composerInput").addEventListener("input", updateMentionMenu);
+    $("composerInput").addEventListener("click", updateMentionMenu);
+    $("composerInput").addEventListener("blur", () => setTimeout(closeMentionMenu, 120));
     $("composerInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (mentionState.open) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          mentionState.index = (mentionState.index + 1) % mentionState.items.length;
+          renderMentionMenu();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          mentionState.index = (mentionState.index - 1 + mentionState.items.length) % mentionState.items.length;
+          renderMentionMenu();
+          return;
+        }
+        if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) {
+          e.preventDefault();
+          const chosen = mentionState.items[mentionState.index];
+          if (chosen) applyMention(chosen);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeMentionMenu();
+          return;
+        }
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         sendMessage();
       }
