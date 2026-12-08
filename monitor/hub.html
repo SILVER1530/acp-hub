@@ -92,6 +92,30 @@
     }
     .room-item:hover { background: var(--surface-2); }
     .room-item.active { background: var(--surface); border-color: var(--border); font-weight: 600; }
+    .room-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .room-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+    .room-ops { display: none; align-items: center; gap: 3px; flex-shrink: 0; }
+    .room-item:hover .room-ops, .room-item.active .room-ops { display: flex; }
+    .room-op-btn {
+      padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+      font-size: 11px; color: var(--muted); cursor: pointer; line-height: 1.3;
+    }
+    .room-op-btn:hover { color: var(--ink); border-color: var(--primary); }
+    .room-op-btn.del:hover { color: var(--error); border-color: var(--error); }
+    .archived-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .archived-group summary {
+      cursor: pointer; font-size: 12px; color: var(--muted); padding: 4px 6px; user-select: none;
+    }
+    .confirm-overlay {
+      position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px;
+      background: color-mix(in srgb, var(--bg) 60%, transparent); backdrop-filter: blur(4px);
+    }
+    .confirm-overlay.hidden { display: none; }
+    .confirm-box {
+      width: min(380px, 100%); padding: 18px; border-radius: 16px;
+      background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 12px;
+    }
     .room-cwd { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     /* 居中清爽对话区 */
@@ -116,6 +140,18 @@
     .msg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
     .msg-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
     .msg-head strong { color: var(--ink); font-size: 13px; }
+    .ctx-divider {
+      display: flex; align-items: center; gap: 12px; margin: 6px 0; font-size: 12px; color: var(--muted);
+    }
+    .ctx-divider::before, .ctx-divider::after {
+      content: ""; flex: 1; height: 1px; background: var(--border);
+    }
+    .ctx-compact-card {
+      padding: 10px 14px; border-radius: 12px; background: var(--surface-2); border: 1px dashed var(--border);
+      font-size: 12px; color: var(--muted);
+    }
+    .ctx-compact-card summary { cursor: pointer; font-weight: 500; color: var(--ink); }
+    .ctx-compact-card .md-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); }
     .msg-text { word-break: break-word; line-height: 1.65; }
     .md-body > *:first-child { margin-top: 0; }
     .md-body > *:last-child { margin-bottom: 0; }
@@ -196,6 +232,31 @@
       position: relative;
       max-width: 780px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border);
       border-radius: 20px; padding: 12px 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    .composer.dragover {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+    }
+    .attach-tray { display: flex; flex-wrap: wrap; gap: 8px; }
+    .attach-tray.hidden { display: none; }
+    .attach-chip {
+      display: inline-flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 10px;
+      background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; max-width: 240px;
+    }
+    .attach-chip img { width: 28px; height: 28px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
+    .attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .attach-rm {
+      border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 14px; line-height: 1;
+    }
+    .attach-rm:hover { color: var(--error); }
+    .user-att-grid { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-bottom: 6px; }
+    .user-att-img {
+      max-width: 240px; max-height: 180px; border-radius: 10px; border: 1px solid var(--border); object-fit: cover; display: block;
+    }
+    .user-att-file {
+      padding: 4px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
+      font-size: 12px; color: var(--ink);
     }
     .mention-menu {
       position: absolute; left: 14px; bottom: calc(100% + 8px); z-index: 25;
@@ -271,11 +332,13 @@
   <header>
     <div class="h-left">
       <button id="btnToggleHistory" class="icon-btn" title="切换协作空间列表">☰</button>
+      <button id="btnQuickNewRoom" class="pill-btn" title="一键新开干净上下文的协作对话">+ 新对话</button>
       <div id="roomTitle" class="room-title">加载中…</div>
       <div id="memberChips" class="chips"></div>
     </div>
     <div class="h-right">
       <button id="btnTheme" class="icon-btn" title="切换浅色/深色主题">◐</button>
+      <button id="btnOpenModels" class="pill-btn ghost" title="切换 Codex / Antigravity 模型与思考强度">模型</button>
       <button id="btnOpenArtifacts" class="pill-btn">成果 <span id="artCount" class="mono">0</span></button>
       <button id="btnOpenA2A" class="pill-btn ghost">A2A 与底层</button>
     </div>
@@ -306,11 +369,14 @@
       </div>
 
       <div class="composer-wrap">
-        <div class="composer">
-          <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="选择协作者"></div>
-          <textarea id="composerInput" rows="1" placeholder="直接说你的需求，输入 @ 唤起协作者菜单…"></textarea>
+        <div class="composer" id="composerBox">
+          <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="快捷菜单"></div>
+          <div id="attachTray" class="attach-tray hidden"></div>
+          <input id="fileInput" type="file" multiple class="hidden" style="display:none;" />
+          <textarea id="composerInput" rows="1" placeholder="直接说你的需求，可 Ctrl+V 贴图或拖入文件；输入 @ 点名，输入 / 用命令…"></textarea>
           <div class="composer-bar">
             <div class="chips" style="flex-wrap:wrap;gap:6px;">
+              <button id="btnPickFile" class="chip-at" title="上传图片或文件（也可直接 Ctrl+V 粘贴截图或拖拽到输入框）">📎 附件</button>
               <button class="chip-at" data-at="@codex ">@codex</button>
               <button class="chip-at" data-at="@agy ">@agy</button>
               <select id="policySelect" class="field" style="width:auto;padding:4px 8px;border-radius:999px;">
@@ -321,7 +387,6 @@
               <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
                 <input id="interruptChk" type="checkbox" /> 打断当前轮
               </label>
-              <button id="btnParallelLaunch" class="chip-at" title="为 Codex 与 Antigravity 分别开隔离 Git Worktree 并行实现">∥ 双 Worktree 并行</button>
             </div>
             <div class="chips" style="gap:6px;">
               <button id="btnStopActive" class="btn danger" style="display:none;">停止当前回合</button>
@@ -404,6 +469,40 @@
   </aside>
 
   <div id="toast" class="toast"></div>
+  <div id="confirmOverlay" class="confirm-overlay hidden">
+    <div class="confirm-box">
+      <div style="font-size:15px;font-weight:600;" id="confirmTitle">确认删除会话？</div>
+      <div style="font-size:13px;color:var(--muted);line-height:1.55;" id="confirmDesc">删除后将同时清理该会话的聊天记录与底层进程，无法恢复。</div>
+      <div class="card-actions" style="justify-content:flex-end;">
+        <button id="btnConfirmCancel" class="btn">取消</button>
+        <button id="btnConfirmOk" class="btn danger">确认删除</button>
+      </div>
+    </div>
+  </div>
+  <!-- 模型与思考强度配置弹窗 -->
+  <div id="modelOverlay" class="confirm-overlay hidden">
+    <div class="confirm-box" style="width:min(440px,100%);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:15px;font-weight:600;">模型与思考强度</div>
+        <button id="btnCloseModels" class="icon-btn">✕</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">保存后将自动写入 acp-models.json，并热切换当前空闲会话。</div>
+      <div class="box">
+        <div style="font-weight:600;color:var(--codex);">Codex</div>
+        <select id="selCodexModel" class="field"></select>
+        <select id="selCodexEffort" class="field"></select>
+      </div>
+      <div class="box">
+        <div style="font-weight:600;color:var(--agy);">Antigravity</div>
+        <select id="selAgyBase" class="field"></select>
+        <select id="selAgyVariant" class="field"></select>
+      </div>
+      <div class="card-actions" style="justify-content:flex-end;">
+        <button id="btnCancelModels" class="btn">取消</button>
+        <button id="btnSaveModels" class="btn primary">保存并生效</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
@@ -412,6 +511,8 @@
       activeRoomId: null,
       snapshot: null,
       liveRuns: new Map(),
+      pendingAttachments: [],
+      modelsData: null,
       es: null,
       lastSeq: 0,
       discoveredCard: null,
@@ -445,10 +546,18 @@
       return `<span class="md-img-wrap"><a href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${safeAlt}" loading="lazy" /></a><span class="md-img-cap"><span>${safeAlt}</span><a href="${url}" target="_blank" rel="noopener noreferrer">新窗口查看大图 ↗</a></span></span>`;
     }
 
+    function normalizeAssetKey(rawSrc) {
+      let s = String(rawSrc || "").trim();
+      if (/^file:\/\//i.test(s)) s = decodeURIComponent(s.replace(/^file:\/\/\/?/i, ""));
+      s = s.replace(/\\/g, "/");
+      const parts = s.split("/");
+      return (parts[parts.length - 1] || s).toLowerCase();
+    }
+
     /**
-     * 零依赖安全 Markdown 渲染器：先转义再解析，支持标题、粗体/斜体、行内代码、代码块、GFM 表格、列表、引用、分割线与本地图片内嵌预览
+     * 零依赖安全 Markdown 渲染器：先转义再解析，支持标题、粗体/斜体、行内代码、代码块、GFM 表格、列表、引用、分割线与本地图片内嵌预览（单条消息内同图自动去重）
      */
-    function renderInlineMd(raw) {
+    function renderInlineMd(raw, imgCtx = null) {
       const codeSlots = [];
       let s = esc(raw).replace(/`([^`\n]+)`/g, (_, code) => {
         const idx = codeSlots.push(`<code>${code}</code>`) - 1;
@@ -456,11 +565,24 @@
       });
       // 标准 Markdown 图片 ![alt](src)
       s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
+        const key = normalizeAssetKey(src);
+        imgCtx?.rendered?.add(key);
         const idx = codeSlots.push(renderImageCard(alt, src)) - 1;
         return `\u0000CODE${idx}\u0000`;
       });
-      // 指向本地或远程图片文件的 Markdown 链接 [label](path.png/jpg/svg/webp/gif) 直接内嵌预览
+      // 指向图片文件的 Markdown 链接 [label](path.png/...)：若本条消息已用 ![...](...) 嵌入或已展示过同一张图，则只保留清爽文字链接，避免重复出图
       s = s.replace(/\[([^\]]+)\]\(([^)\s]+\.(?:png|jpe?g|webp|gif|svg))\)/gi, (_, alt, src) => {
+        const key = normalizeAssetKey(src);
+        const alreadyEmbedded = imgCtx?.embedded?.has(key) || imgCtx?.rendered?.has(key);
+        const url = buildAssetImageUrl(src);
+        if (alreadyEmbedded) {
+          const linkHtml = url
+            ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${alt}</a>`
+            : alt;
+          const idx = codeSlots.push(linkHtml) - 1;
+          return `\u0000CODE${idx}\u0000`;
+        }
+        imgCtx?.rendered?.add(key);
         const idx = codeSlots.push(renderImageCard(alt, src)) - 1;
         return `\u0000CODE${idx}\u0000`;
       });
@@ -481,6 +603,12 @@
         const idx = fenceSlots.push(`<pre><code${cls}>${esc(code.replace(/\n$/, ""))}</code></pre>`) - 1;
         return `\n\u0000FENCE${idx}\u0000\n`;
       });
+
+      // 预扫描本条消息中所有标准 ![alt](src) 图片，避免前面的 [文件名](src) 链接重复渲染成第二张大图
+      const imgCtx = { embedded: new Set(), rendered: new Set() };
+      for (const m of masked.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+        imgCtx.embedded.add(normalizeAssetKey(m[1]));
+      }
 
       const lines = masked.split("\n");
       const out = [];
@@ -520,7 +648,7 @@
         const hMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
         if (hMatch) {
           const level = hMatch[1].length;
-          out.push(`<h${level}>${renderInlineMd(hMatch[2].trim())}</h${level}>`);
+          out.push(`<h${level}>${renderInlineMd(hMatch[2].trim(), imgCtx)}</h${level}>`);
           i++;
           continue;
         }
@@ -532,7 +660,7 @@
             qLines.push(lines[i].replace(/^\s*>\s?/, ""));
             i++;
           }
-          out.push(`<blockquote>${qLines.map((l) => renderInlineMd(l)).join("<br />")}</blockquote>`);
+          out.push(`<blockquote>${qLines.map((l) => renderInlineMd(l, imgCtx)).join("<br />")}</blockquote>`);
           continue;
         }
 
@@ -553,14 +681,14 @@
             i++;
           }
           const thHtml = headers
-            .map((h, idx) => `<th style="text-align:${aligns[idx] || "left"}">${renderInlineMd(h)}</th>`)
+            .map((h, idx) => `<th style="text-align:${aligns[idx] || "left"}">${renderInlineMd(h, imgCtx)}</th>`)
             .join("");
           const bodyHtml = rows
             .map(
               (r) =>
                 "<tr>" +
                 headers
-                  .map((_, idx) => `<td style="text-align:${aligns[idx] || "left"}">${renderInlineMd(r[idx] ?? "")}</td>`)
+                  .map((_, idx) => `<td style="text-align:${aligns[idx] || "left"}">${renderInlineMd(r[idx] ?? "", imgCtx)}</td>`)
                   .join("") +
                 "</tr>"
             )
@@ -576,7 +704,7 @@
           const items = [];
           while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
             const itemText = lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, "");
-            items.push(`<li>${renderInlineMd(itemText)}</li>`);
+            items.push(`<li>${renderInlineMd(itemText, imgCtx)}</li>`);
             i++;
           }
           out.push(`<${tag}>${items.join("")}</${tag}>`);
@@ -591,7 +719,7 @@
           !/^\s*(#{1,4}\s|>\s?|([-*+]|\d+\.)\s|([-*_])\3{2,}$|\u0000FENCE\d+\u0000$)/.test(lines[i]) &&
           !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
         ) {
-          pLines.push(renderInlineMd(lines[i]));
+          pLines.push(renderInlineMd(lines[i], imgCtx));
           i++;
         }
         out.push(`<p>${pLines.join("<br />")}</p>`);
@@ -600,12 +728,17 @@
       return out.join("");
     }
 
-    async function api(url, opts = {}) {
+    async function api(url, opts = {}, _retried = false) {
       const res = await fetch(url, {
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
         ...opts,
       });
+      // 若浏览器会话 Cookie 过期（12 小时或服务重启后），自动静默访问首页续签并重试一次
+      if (res.status === 401 && !_retried) {
+        await fetch("/", { credentials: "same-origin", cache: "no-store" }).catch(() => {});
+        return api(url, opts, true);
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
@@ -640,34 +773,158 @@
     document.querySelectorAll(".dtab").forEach((b) => b.addEventListener("click", () => openDrawer(b.dataset.dtab)));
     $("btnToggleHistory").addEventListener("click", () => $("historySidebar").classList.toggle("hidden"));
 
+    // 风格统一删除确认弹窗
+    let confirmResolver = null;
+    function askConfirm(title, desc) {
+      $("confirmTitle").textContent = title;
+      $("confirmDesc").textContent = desc;
+      $("confirmOverlay").classList.remove("hidden");
+      return new Promise((resolve) => {
+        confirmResolver = resolve;
+      });
+    }
+    function closeConfirm(val) {
+      $("confirmOverlay").classList.add("hidden");
+      if (confirmResolver) {
+        const fn = confirmResolver;
+        confirmResolver = null;
+        fn(val);
+      }
+    }
+    $("btnConfirmCancel").addEventListener("click", () => closeConfirm(false));
+    $("btnConfirmOk").addEventListener("click", () => closeConfirm(true));
+    $("confirmOverlay").addEventListener("click", (e) => {
+      if (e.target === $("confirmOverlay")) closeConfirm(false);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (confirmResolver) {
+        closeConfirm(false);
+      } else if (!$("modelOverlay").classList.contains("hidden")) {
+        closeModelsModal();
+      } else if (!$("sideDrawer").classList.contains("hidden")) {
+        closeDrawer();
+      }
+    });
+
     // 房间加载与渲染
     async function loadRooms() {
       const data = await api("/api/v2/rooms");
       state.rooms = data.rooms || [];
-      if (state.rooms.length === 0) {
-        const created = await api("/api/v2/rooms", { method: "POST", body: JSON.stringify({ title: "默认协作空间" }) });
-        state.rooms = [created.room];
+      const activeRooms = state.rooms.filter((r) => r.status !== "archived");
+      if (activeRooms.length === 0) {
+        const created = await api("/api/v2/rooms", { method: "POST", body: JSON.stringify({ title: "新对话" }) });
+        state.rooms.unshift(created.room);
       }
       renderRoomList();
       renderBridgeSessions(data.bridgeSessions || []);
-      if (!state.activeRoomId || !state.rooms.some((r) => r.id === state.activeRoomId)) {
-        await selectRoom(state.rooms[0].id);
+      const validActive = state.rooms.find((r) => r.id === state.activeRoomId);
+      if (!validActive) {
+        const first = state.rooms.find((r) => r.status !== "archived") || state.rooms[0];
+        await selectRoom(first.id);
       }
+    }
+
+    async function handleArchiveRoom(roomId, archived) {
+      try {
+        const res = await api(`/api/v2/rooms/${encodeURIComponent(roomId)}/archive`, {
+          method: "POST",
+          body: JSON.stringify({ archived }),
+        });
+        const target = state.rooms.find((r) => r.id === roomId);
+        if (target && res.room) target.status = res.room.status;
+        showToast(archived ? "会话已归档" : "会话已恢复到活跃列表");
+        if (archived && state.activeRoomId === roomId) {
+          const next = state.rooms.find((r) => r.status !== "archived" && r.id !== roomId);
+          if (next) {
+            await selectRoom(next.id);
+          } else {
+            await doQuickNewRoom();
+            return;
+          }
+        }
+        renderRoomList();
+      } catch (err) {
+        showToast("操作失败：" + err.message);
+      }
+    }
+
+    async function handleDeleteRoom(roomId) {
+      const target = state.rooms.find((r) => r.id === roomId);
+      const ok = await askConfirm(
+        `删除「${target?.title || "该会话"}」？`,
+        "删除后会彻底清除该会话的对话记录、产出索引并关闭其底层进程，无法恢复。"
+      );
+      if (!ok) return;
+      try {
+        await api(`/api/v2/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" });
+        state.rooms = state.rooms.filter((r) => r.id !== roomId);
+        showToast("会话已删除");
+        if (state.activeRoomId === roomId) {
+          const next = state.rooms.find((r) => r.status !== "archived") || state.rooms[0];
+          if (next) {
+            await selectRoom(next.id);
+          } else {
+            state.activeRoomId = null;
+            await doQuickNewRoom();
+            return;
+          }
+        }
+        renderRoomList();
+      } catch (err) {
+        showToast("删除失败：" + err.message);
+      }
+    }
+
+    function renderRoomCard(r, isArchived) {
+      return `
+        <div class="room-item ${r.id === state.activeRoomId ? "active" : ""}" data-room="${esc(r.id)}">
+          <div class="room-row">
+            <span class="room-name" title="${esc(r.title)}">${esc(r.title)}</span>
+            <span class="room-ops">
+              <button type="button" class="room-op-btn" data-arch-id="${esc(r.id)}" data-arch-to="${isArchived ? "0" : "1"}">${isArchived ? "恢复" : "归档"}</button>
+              <button type="button" class="room-op-btn del" data-del-id="${esc(r.id)}">删</button>
+            </span>
+          </div>
+          <div class="room-cwd mono">${esc(r.cwd)}</div>
+        </div>`;
     }
 
     function renderRoomList() {
       const box = $("roomList");
-      box.innerHTML = state.rooms
-        .map(
-          (r) => `
-          <div class="room-item ${r.id === state.activeRoomId ? "active" : ""}" data-room="${esc(r.id)}">
-            <div>${esc(r.title)}</div>
-            <div class="room-cwd mono">${esc(r.cwd)}</div>
-          </div>`
-        )
-        .join("");
+      const activeList = state.rooms.filter((r) => r.status !== "archived");
+      const archivedList = state.rooms.filter((r) => r.status === "archived");
+
+      let html = activeList.map((r) => renderRoomCard(r, false)).join("");
+      if (archivedList.length > 0) {
+        const keepOpen = archivedList.some((r) => r.id === state.activeRoomId) ? " open" : "";
+        html += `
+          <details class="archived-group"${keepOpen}>
+            <summary>已归档 (${archivedList.length})</summary>
+            <div style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
+              ${archivedList.map((r) => renderRoomCard(r, true)).join("")}
+            </div>
+          </details>`;
+      }
+      box.innerHTML = html;
+
       box.querySelectorAll(".room-item").forEach((el) => {
-        el.addEventListener("click", () => selectRoom(el.dataset.room));
+        el.addEventListener("click", (e) => {
+          if (e.target.closest(".room-ops")) return;
+          selectRoom(el.dataset.room);
+        });
+      });
+      box.querySelectorAll("[data-arch-id]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          handleArchiveRoom(btn.dataset.archId, btn.dataset.archTo === "1");
+        });
+      });
+      box.querySelectorAll("[data-del-id]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          handleDeleteRoom(btn.dataset.delId);
+        });
       });
     }
 
@@ -686,6 +943,8 @@
     async function selectRoom(roomId) {
       state.activeRoomId = roomId;
       state.liveRuns.clear();
+      state.pendingAttachments = [];
+      renderAttachTray();
       renderRoomList();
       const snap = await api(`/api/v2/rooms/${encodeURIComponent(roomId)}/snapshot`);
       state.snapshot = snap;
@@ -740,13 +999,18 @@
           if (["run.completed", "run.cancelled", "run.failed"].includes(ev.type) && ev.payload?.runId) {
             state.liveRuns.delete(ev.payload.runId);
           }
+          if (ev.type === "room.updated" && ev.payload?.id) {
+            const target = state.rooms.find((r) => r.id === ev.payload.id);
+            if (target) target.title = ev.payload.title;
+            renderRoomList();
+          }
           refreshSnapshotQuietly();
         } catch {}
       };
       [
         "message.created", "run.started", "run.running", "run.tool_call", "run.completed", "run.cancelled", "run.failed",
         "approval.requested", "approval.resolved", "artifact.created", "artifacts.marked_stale",
-        "task.status_changed", "participant.updated"
+        "task.status_changed", "participant.updated", "room.updated"
       ].forEach((t) => es.addEventListener(t, onAny));
     }
 
@@ -792,6 +1056,8 @@
     }
 
     function renderChatStream(snap) {
+      const sc = $("chatScroll");
+      const wasNearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 90;
       const stream = $("chatStream");
       const msgs = snap.messages || [];
       const pendingApprovals = (snap.approvals || []).filter((a) => a.status === "pending");
@@ -811,8 +1077,28 @@
 
       let html = "";
       for (const m of msgs) {
-        if (m.senderKind === "human") {
-          html += `<div class="msg-user"><div class="msg-user-bubble">${esc(m.content)}</div></div>`;
+        if (m.senderKind === "system" && m.meta?.divider) {
+          if (m.meta.action === "context_compacted" && m.meta.summary) {
+            html += `
+              <details class="ctx-compact-card">
+                <summary>✦ ${esc(m.content)}（点击展开摘要）</summary>
+                <div class="md-body">${renderMarkdown(m.meta.summary)}</div>
+              </details>`;
+          } else {
+            html += `<div class="ctx-divider"><span>${esc(m.content)}</span></div>`;
+          }
+        } else if (m.senderKind === "human") {
+          const atts = Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];
+          const attHtml = atts.length
+            ? `<div class="user-att-grid">${atts
+                .map((a) =>
+                  a.isImage && a.url
+                    ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img class="user-att-img" src="${esc(a.url)}" alt="${esc(a.name)}" /></a>`
+                    : `<span class="user-att-file">📎 ${esc(a.name)}</span>`
+                )
+                .join("")}</div>`
+            : "";
+          html += `<div class="msg-user"><div style="display:flex;flex-direction:column;align-items:flex-end;max-width:82%;">${attHtml}<div class="msg-user-bubble" style="max-width:100%;">${esc(m.content)}</div></div></div>`;
         } else {
           const color = m.senderId === "codex" ? "var(--codex)" : m.senderId === "agy" ? "var(--agy)" : "var(--remote)";
           const toolsCount = m.meta?.toolCount || 0;
@@ -852,7 +1138,7 @@
                   <span>${esc(statusDesc)}</span>
                 </span>
               </div>
-              ${live?.text ? `<div class="msg-text md-body">${renderMarkdown(live.text)}</div>` : ""}
+              ${live?.text ? `<div class="msg-text md-body">${renderMarkdown(live.text.replace(/\s*\[(HANDOFF(?:\s*:[^\]]*)?|CONVERGED)\]\s*$/i, ""))}</div>` : ""}
             </div>
           </div>`;
       }
@@ -927,8 +1213,9 @@
         });
       });
 
-      const sc = $("chatScroll");
-      sc.scrollTop = sc.scrollHeight;
+      if (wasNearBottom) {
+        sc.scrollTop = sc.scrollHeight;
+      }
     }
 
     function renderArtifactsDrawer(artifacts) {
@@ -990,29 +1277,338 @@
       });
     }
 
-    // 发送消息、取消与并行
+    // 快捷斜杠命令执行器
+    async function doQuickNewRoom() {
+      try {
+        const cwd = state.snapshot?.room?.cwd || "";
+        const { room } = await api("/api/v2/rooms", {
+          method: "POST",
+          body: JSON.stringify({ title: "新对话", cwd: cwd || undefined }),
+        });
+        state.rooms.unshift(room);
+        await selectRoom(room.id);
+        $("composerInput").focus();
+        showToast("已开启全新对话上下文");
+      } catch (err) {
+        showToast("新建对话失败：" + err.message);
+      }
+    }
+
+    async function doCompactContext() {
+      if (!state.activeRoomId) return;
+      try {
+        const res = await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/context/compact`, {
+          method: "POST",
+          body: "{}",
+        });
+        if (res.empty) {
+          showToast("当前还没有可压缩的历史对话");
+          return;
+        }
+        showToast(`已压缩 ${res.count} 条对话，旧会话已释放`);
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("压缩上下文失败：" + err.message);
+      }
+    }
+
+    async function doClearContext() {
+      if (!state.activeRoomId) return;
+      try {
+        await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/context/clear`, {
+          method: "POST",
+          body: "{}",
+        });
+        state.liveRuns.clear();
+        showToast("已清空上下文，下一句将开启全新会话");
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("清空上下文失败：" + err.message);
+      }
+    }
+
+    async function doParallelLaunch(promptArg = "") {
+      const prompt = String(promptArg || "").trim();
+      if (!prompt) {
+        showToast("用法：/parallel <任务描述>，请补充要并行实现的任务");
+        const inp = $("composerInput");
+        inp.value = "/parallel ";
+        inp.focus();
+        return;
+      }
+      try {
+        await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/parallel`, {
+          method: "POST",
+          body: JSON.stringify({ prompt }),
+        });
+        showToast("已为 Codex 与 Antigravity 派生隔离 Worktree 并行运行");
+        refreshSnapshotQuietly();
+      } catch (err) {
+        showToast("并行启动失败：" + err.message);
+      }
+    }
+
+    async function doExportMarkdown() {
+      if (!state.activeRoomId) return;
+      try {
+        const url = `/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/export`;
+        const res = await fetch(url, { credentials: "same-origin" });
+        if (res.status === 401) {
+          await fetch("/", { credentials: "same-origin", cache: "no-store" });
+          return doExportMarkdown();
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const title = (state.snapshot?.room?.title || "acp-hub-chat").replace(/[\\/:*?"<>|]/g, "_").slice(0, 48);
+        a.href = dlUrl;
+        a.download = `${title}.md`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+        showToast(`已导出 ${title}.md`);
+      } catch (err) {
+        showToast("导出失败：" + err.message);
+      }
+    }
+
+    // 模型与思考强度弹窗控制
+    function syncCodexEfforts() {
+      const data = state.modelsData;
+      if (!data) return;
+      const selModel = $("selCodexModel").value;
+      const group = (data.grouped?.codex || []).find((g) => g.id === selModel) || data.grouped?.codex?.[0];
+      const efforts = [{ id: "default", label: "默认思考强度" }, ...(group?.efforts || [])];
+      const curEffort = $("selCodexEffort").dataset.init || data.current?.codexEffort || "default";
+      $("selCodexEffort").innerHTML = efforts.map((e) => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join("");
+      $("selCodexEffort").value = efforts.some((e) => e.id === curEffort) ? curEffort : "default";
+      delete $("selCodexEffort").dataset.init;
+    }
+
+    function syncAgyVariants() {
+      const data = state.modelsData;
+      if (!data) return;
+      const baseId = $("selAgyBase").value;
+      const group = (data.grouped?.agy || []).find((g) => g.id === baseId) || data.grouped?.agy?.[0];
+      const efforts = group?.efforts || [];
+      const selVar = $("selAgyVariant");
+      if (efforts.length === 0) {
+        selVar.innerHTML = `<option value="${esc(group?.modelId || "default")}">默认（该模型无独立思考强度档位）</option>`;
+        selVar.value = group?.modelId || "default";
+        selVar.disabled = true;
+      } else {
+        const curAgy = selVar.dataset.init || data.current?.agy || "";
+        selVar.disabled = false;
+        selVar.innerHTML = efforts
+          .map((e) => `<option value="${esc(e.modelId)}">${esc(e.label)} (${esc(e.modelId)})</option>`)
+          .join("");
+        selVar.value = efforts.some((e) => e.modelId === curAgy) ? curAgy : efforts[0].modelId;
+      }
+      delete selVar.dataset.init;
+    }
+
+    async function openModelsModal() {
+      $("modelOverlay").classList.remove("hidden");
+      try {
+        const data = await api("/api/models");
+        state.modelsData = data;
+        const codexList = data.grouped?.codex || [];
+        $("selCodexModel").innerHTML = codexList.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join("");
+        $("selCodexModel").value = codexList.some((g) => g.id === data.current?.codex) ? data.current.codex : "default";
+        $("selCodexEffort").dataset.init = data.current?.codexEffort || "default";
+        syncCodexEfforts();
+
+        const agyList = data.grouped?.agy || [];
+        $("selAgyBase").innerHTML = agyList.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join("");
+        const curAgy = data.current?.agy || "default";
+        const matchedAgyGroup =
+          agyList.find((g) => g.modelId === curAgy || (g.efforts || []).some((e) => e.modelId === curAgy)) || agyList[0];
+        if (matchedAgyGroup) $("selAgyBase").value = matchedAgyGroup.id;
+        $("selAgyVariant").dataset.init = curAgy;
+        syncAgyVariants();
+      } catch (err) {
+        showToast("加载模型列表失败：" + err.message);
+      }
+    }
+
+    function closeModelsModal() {
+      $("modelOverlay").classList.add("hidden");
+    }
+    $("btnOpenModels").addEventListener("click", openModelsModal);
+    $("btnCloseModels").addEventListener("click", closeModelsModal);
+    $("btnCancelModels").addEventListener("click", closeModelsModal);
+    $("modelOverlay").addEventListener("click", (e) => {
+      if (e.target === $("modelOverlay")) closeModelsModal();
+    });
+    $("selCodexModel").addEventListener("change", syncCodexEfforts);
+    $("selAgyBase").addEventListener("change", syncAgyVariants);
+    $("btnSaveModels").addEventListener("click", async () => {
+      try {
+        await api("/api/models", {
+          method: "POST",
+          body: JSON.stringify({
+            codex: $("selCodexModel").value,
+            codexEffort: $("selCodexEffort").value,
+            agy: $("selAgyVariant").value,
+          }),
+        });
+        closeModelsModal();
+        showToast("模型与思考强度已保存，下一轮对话立即生效");
+      } catch (err) {
+        showToast("保存失败：" + err.message);
+      }
+    });
+
+    // 附件上传、粘贴截图与拖拽管理
+    function renderAttachTray() {
+      const tray = $("attachTray");
+      if (state.pendingAttachments.length === 0) {
+        tray.classList.add("hidden");
+        tray.innerHTML = "";
+        return;
+      }
+      tray.classList.remove("hidden");
+      tray.innerHTML = state.pendingAttachments
+        .map(
+          (f, idx) => `
+          <span class="attach-chip">
+            ${f.isImage && f.url ? `<img src="${esc(f.url)}" alt="${esc(f.name)}" />` : `<span>📄</span>`}
+            <span class="attach-name" title="${esc(f.name)}">${esc(f.name)}</span>
+            <button type="button" class="attach-rm" data-rm-att="${idx}" title="移除">×</button>
+          </span>`
+        )
+        .join("");
+      tray.querySelectorAll("[data-rm-att]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.pendingAttachments.splice(Number(btn.dataset.rmAtt), 1);
+          renderAttachTray();
+        });
+      });
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function uploadFiles(fileList) {
+      if (!state.activeRoomId || !fileList || fileList.length === 0) return;
+      for (const file of Array.from(fileList)) {
+        if (file.size > 12 * 1024 * 1024) {
+          showToast(`${file.name} 超过 12MB 限制，已跳过`);
+          continue;
+        }
+        try {
+          const dataBase64 = await readFileAsBase64(file);
+          const ext = file.type === "image/png" ? ".png" : file.type === "image/jpeg" ? ".jpg" : file.type === "image/webp" ? ".webp" : "";
+          const filename = file.name || `paste-${Date.now()}${ext || ".bin"}`;
+          const res = await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/upload`, {
+            method: "POST",
+            body: JSON.stringify({ filename, mimeType: file.type || "application/octet-stream", dataBase64 }),
+          });
+          if (res.file) {
+            state.pendingAttachments.push(res.file);
+            renderAttachTray();
+          }
+        } catch (err) {
+          showToast(`上传 ${file.name || "附件"} 失败：` + err.message);
+        }
+      }
+    }
+
+    $("btnPickFile").addEventListener("click", () => $("fileInput").click());
+    $("fileInput").addEventListener("change", (e) => {
+      uploadFiles(e.target.files);
+      e.target.value = "";
+    });
+    $("composerInput").addEventListener("paste", (e) => {
+      const files = Array.from(e.clipboardData?.files || []);
+      if (files.length > 0) {
+        e.preventDefault();
+        uploadFiles(files);
+      }
+    });
+    const composerBox = $("composerBox");
+    composerBox.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      composerBox.classList.add("dragover");
+    });
+    composerBox.addEventListener("dragleave", () => composerBox.classList.remove("dragover"));
+    composerBox.addEventListener("drop", (e) => {
+      e.preventDefault();
+      composerBox.classList.remove("dragover");
+      if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+    });
+
+    // 输入框自动增高
+    function autoResizeComposer() {
+      const inp = $("composerInput");
+      inp.style.height = "auto";
+      inp.style.height = Math.min(150, Math.max(26, inp.scrollHeight)) + "px";
+    }
+    $("composerInput").addEventListener("input", autoResizeComposer);
+
+    const SLASH_COMMANDS = [
+      { id: "compact", name: "/compact", role: "压缩上下文为摘要", color: "var(--primary)", run: doCompactContext },
+      { id: "clear", name: "/clear", role: "清空上下文从零开始", color: "var(--warning)", run: doClearContext },
+      { id: "new", name: "/new", role: "新开全新协作对话", color: "var(--codex)", run: doQuickNewRoom },
+      { id: "model", name: "/model", role: "切换模型与思考强度", color: "var(--remote)", run: openModelsModal },
+      { id: "export", name: "/export", role: "导出整场对话为 Markdown", color: "var(--success)", run: doExportMarkdown },
+      { id: "parallel", name: "/parallel", role: "双 Worktree 并行赛马", color: "var(--agy)", needsArg: true, run: doParallelLaunch },
+    ];
+
+    // 发送消息、斜杠命令、取消与并行
     async function sendMessage() {
       const inp = $("composerInput");
       const content = inp.value.trim();
-      if (!content || !state.activeRoomId) return;
+      const attachments = state.pendingAttachments.slice();
+      if ((!content && attachments.length === 0) || !state.activeRoomId) return;
+      closeMentionMenu();
+
+      // 拦截内置斜杠命令（支持无参命令如 /clear 及带参命令如 /parallel <需求>）
+      const slashMatch = content.match(/^\/([a-z]+)(?:\s+([\s\S]+))?$/i);
+      if (slashMatch && attachments.length === 0) {
+        const cmd = SLASH_COMMANDS.find((c) => c.id === slashMatch[1].toLowerCase());
+        if (cmd) {
+          inp.value = "";
+          autoResizeComposer();
+          await cmd.run(slashMatch[2] || "");
+          return;
+        }
+      }
+
       inp.value = "";
+      autoResizeComposer();
+      state.pendingAttachments = [];
+      renderAttachTray();
       try {
         await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/messages`, {
           method: "POST",
           body: JSON.stringify({
             content,
+            attachments,
             policy: $("policySelect").value,
             mode: $("interruptChk").checked ? "interrupt" : "queue",
           }),
         });
+        const sc = $("chatScroll");
+        sc.scrollTop = sc.scrollHeight;
         refreshSnapshotQuietly();
       } catch (err) {
+        state.pendingAttachments = attachments;
+        renderAttachTray();
         showToast("发送失败：" + err.message);
       }
     }
 
-    // @ 提及自动补全浮层（支持半角 @ 与中文全角 ＠，支持方向键/Enter/Tab/Esc/点击）
-    const mentionState = { open: false, items: [], index: 0, startPos: -1 };
+    // @ 提及与 / 斜杠命令双模式自动补全浮层（支持方向键/Enter/Tab/Esc/点击）
+    const mentionState = { open: false, mode: "mention", items: [], index: 0, startPos: -1 };
 
     function getMentionCandidates() {
       const participants = (state.snapshot?.participants || []).filter((p) => p.kind !== "human");
@@ -1028,7 +1624,7 @@
           { id: "agy", name: "Antigravity", role: "本地 ACP", color: "var(--agy)" }
         );
       }
-      list.push({ id: "all", name: "全部协作者", role: "接力讨论", color: "var(--primary)" });
+      list.push({ id: "all", name: "全部协作者", role: "自主收敛讨论", color: "var(--primary)" });
       return list;
     }
 
@@ -1039,8 +1635,24 @@
       $("mentionMenu").classList.add("hidden");
     }
 
-    function applyMention(item) {
+    function applyMention(item, execSlash = true) {
       const inp = $("composerInput");
+      if (mentionState.mode === "slash") {
+        closeMentionMenu();
+        if (item.needsArg) {
+          inp.value = `${item.name} `;
+          inp.focus();
+          return;
+        }
+        if (execSlash && typeof item.run === "function") {
+          inp.value = "";
+          item.run();
+        } else {
+          inp.value = item.name;
+          inp.focus();
+        }
+        return;
+      }
       const cursor = inp.selectionStart ?? inp.value.length;
       const before = inp.value.slice(0, mentionState.startPos);
       const after = inp.value.slice(cursor);
@@ -1064,7 +1676,7 @@
           <button type="button" class="mention-item ${idx === mentionState.index ? "active" : ""}" data-midx="${idx}">
             <span class="mention-left">
               <span class="dot" style="background:${item.color};width:8px;height:8px;border-radius:50%;flex-shrink:0;"></span>
-              <span><strong>${esc(item.name)}</strong> <span class="mention-id">@${esc(item.id)}</span></span>
+              <span><strong>${esc(item.name)}</strong> ${mentionState.mode === "mention" ? `<span class="mention-id">@${esc(item.id)}</span>` : ""}</span>
             </span>
             <span class="mention-tag">${esc(item.role)}</span>
           </button>`
@@ -1075,7 +1687,7 @@
         btn.addEventListener("mousedown", (e) => {
           e.preventDefault();
           const item = mentionState.items[Number(btn.dataset.midx)];
-          if (item) applyMention(item);
+          if (item) applyMention(item, true);
         });
       });
     }
@@ -1084,6 +1696,25 @@
       const inp = $("composerInput");
       const cursor = inp.selectionStart ?? inp.value.length;
       const beforeCursor = inp.value.slice(0, cursor);
+
+      // 优先匹配输入框开头的斜杠命令 /compact /clear /new
+      const slashMatch = beforeCursor.match(/^\/([a-zA-Z]*)$/);
+      if (slashMatch) {
+        const q = (slashMatch[1] || "").toLowerCase();
+        const cmds = SLASH_COMMANDS.filter((c) => !q || c.id.includes(q) || c.role.includes(q));
+        if (cmds.length === 0) {
+          closeMentionMenu();
+          return;
+        }
+        mentionState.open = true;
+        mentionState.mode = "slash";
+        mentionState.startPos = 0;
+        mentionState.items = cmds;
+        if (mentionState.index >= cmds.length) mentionState.index = 0;
+        renderMentionMenu();
+        return;
+      }
+
       // 匹配行首或空白后的 @ / ＠ + 任意非空白前缀
       const m = beforeCursor.match(/(?:^|\s)([@＠])([^\s@＠]*)$/);
       if (!m) {
@@ -1103,6 +1734,7 @@
         return;
       }
       mentionState.open = true;
+      mentionState.mode = "mention";
       mentionState.startPos = atOffset;
       mentionState.items = candidates;
       if (mentionState.index >= candidates.length) mentionState.index = 0;
@@ -1130,7 +1762,7 @@
         if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) {
           e.preventDefault();
           const chosen = mentionState.items[mentionState.index];
-          if (chosen) applyMention(chosen);
+          if (chosen) applyMention(chosen, e.key === "Enter");
           return;
         }
         if (e.key === "Escape") {
@@ -1159,26 +1791,8 @@
       showToast("已请求中止当前回合");
     });
 
-    $("btnParallelLaunch").addEventListener("click", async () => {
-      const inp = $("composerInput");
-      const prompt = inp.value.trim();
-      if (!prompt) {
-        showToast("请先在输入框填写要并行实现的任务描述");
-        inp.focus();
-        return;
-      }
-      inp.value = "";
-      try {
-        await api(`/api/v2/rooms/${encodeURIComponent(state.activeRoomId)}/parallel`, {
-          method: "POST",
-          body: JSON.stringify({ prompt }),
-        });
-        showToast("已为 Codex 与 Antigravity 派生隔离 Worktree 并行运行");
-        refreshSnapshotQuietly();
-      } catch (err) {
-        showToast("并行启动失败：" + err.message);
-      }
-    });
+    // 顶栏一键新对话（免填表，首条消息自动命名）
+    $("btnQuickNewRoom").addEventListener("click", doQuickNewRoom);
 
     // 新建空间
     $("btnNewRoom").addEventListener("click", () => { $("newRoomForm").style.display = "flex"; });

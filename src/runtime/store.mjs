@@ -341,6 +341,42 @@ export class HubStore {
     };
   }
 
+  updateRoomTitle(roomId, title) {
+    const now = Date.now();
+    const cleanTitle = String(title || "").trim().slice(0, 48);
+    if (!cleanTitle) return null;
+    return this.transaction(() => {
+      this.db.prepare("UPDATE rooms SET title = ?, updated_at = ? WHERE id = ?").run(cleanTitle, now, roomId);
+      const room = this.getRoom(roomId);
+      if (!room) return null;
+      const ev = this.appendEvent({ roomId, type: "room.updated", payload: room });
+      return { room, event: ev };
+    });
+  }
+
+  setRoomStatus(roomId, status) {
+    const allowed = status === "archived" ? "archived" : "active";
+    const now = Date.now();
+    return this.transaction(() => {
+      const existing = this.getRoom(roomId);
+      if (!existing) return null;
+      this.db.prepare("UPDATE rooms SET status = ?, updated_at = ? WHERE id = ?").run(allowed, now, roomId);
+      const room = this.getRoom(roomId);
+      const ev = this.appendEvent({ roomId, type: "room.updated", payload: room });
+      return { room, event: ev };
+    });
+  }
+
+  deleteRoom(roomId) {
+    return this.transaction(() => {
+      const existing = this.getRoom(roomId);
+      if (!existing) return false;
+      this.db.prepare("DELETE FROM events WHERE room_id = ?").run(roomId);
+      this.db.prepare("DELETE FROM rooms WHERE id = ?").run(roomId);
+      return true;
+    });
+  }
+
   upsertParticipant(roomId, { id, kind, displayName, config = {}, status = "idle" }) {
     const now = Date.now();
     return this.transaction(() => {

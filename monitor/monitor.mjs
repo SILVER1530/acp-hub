@@ -852,6 +852,7 @@ const server = http.createServer(async (req, res) => {
               agy: typeof data.agy === "string" && data.agy.trim() ? data.agy.trim() : "default",
             };
             writeFileSync(MODELS_CONFIG_PATH, JSON.stringify(next, null, 2) + "\n", "utf8");
+            hubRuntime.recycleIdleSessions?.().catch(() => {});
             sendJson(res, 200, { saved: true, ...getModelsState(listTraceSummaries()) });
           } catch {
             sendJson(res, 400, { error: "Invalid JSON payload" });

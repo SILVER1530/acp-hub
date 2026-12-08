@@ -34,6 +34,8 @@ export class RoomRuntime {
     this.bridges = new Map();
     // 内存态实时运行进度: runId -> { runId, roomId, taskId, participantId, participantName, startedAt, text, lastTool, toolCount, updatedAt }
     this.liveRuns = new Map();
+    // 压缩后的房间上下文摘要: roomId -> { summary: string, injectedSessions: Set<string> }
+    this.roomContextSummaries = new Map();
 
     // 启动时核对上次异常退出残留的 daemon running run
     this.store.reconcileOnStartup();
@@ -158,12 +160,26 @@ export class RoomRuntime {
     targets = null,
     policy = "write",
     autoReview = true,
+    attachments = [],
     meta = {},
   }) {
     const room = this.store.getRoom(roomId);
     if (!room) throw new Error(`房间不存在: ${roomId}`);
     if (!["human", "a2a_caller"].includes(senderKind)) {
       throw new Error("非授权消息来源禁止触发路由");
+    }
+
+    // 新对话收到第一条人类消息时，自动以消息前缀命名，免去手动填表
+    if (senderKind === "human" && (room.title === "新对话" || room.title === "新协作空间")) {
+      const autoTitle = String(content)
+        .replace(/@[A-Za-z0-9_-]+\s*/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 26);
+      if (autoTitle) {
+        const renamed = this.store.updateRoomTitle(roomId, autoTitle);
+        if (renamed) this.emitEvent(renamed.event);
+      }
     }
 
     // 若未指定 taskId，则取当前房间最近未终结 Task 或新建一个
@@ -185,6 +201,19 @@ export class RoomRuntime {
       }
     }
 
+    const cleanAttachments = Array.isArray(attachments)
+      ? attachments
+          .filter((a) => a && typeof a.path === "string" && a.path.trim())
+          .map((a) => ({
+            name: String(a.name || "attachment"),
+            path: String(a.path),
+            mimeType: String(a.mimeType || "application/octet-stream"),
+            size: Number(a.size || 0),
+            isImage: Boolean(a.isImage),
+            url: a.url || null,
+          }))
+      : [];
+
     const resolvedTargets = this.resolveTargets(roomId, content, targets);
     const { message, event: msgEv } = this.store.addMessage({
       roomId,
@@ -193,9 +222,15 @@ export class RoomRuntime {
       senderName,
       senderKind,
       content,
-      meta: { ...meta, routedTargets: resolvedTargets.map((p) => p.id), mode },
+      meta: { ...meta, routedTargets: resolvedTargets.map((p) => p.id), mode, attachments: cleanAttachments },
     });
     this.emitEvent(msgEv);
+
+    const promptWithAttachments =
+      cleanAttachments.length > 0
+        ? `${content}\n\n[Attached Files — inspect directly from local disk]\n` +
+          cleanAttachments.map((a) => `- ${a.name} (${a.mimeType}): ${a.path}`).join("\n")
+        : content;
 
     const hasExplicitMention = /@[A-Za-z0-9_-]+/.test(content) || (Array.isArray(targets) && targets.length > 0);
     const participants = this.store.listParticipants(roomId);
@@ -203,18 +238,24 @@ export class RoomRuntime {
 
     const queuedRuns = [];
     if (resolvedTargets.length > 1) {
-      // 多位协作者被同时点名（如 @agy @codex 讨论…）时，按顺序接力发言，让后一位看到前一位的真实观点
-      const [firstTarget, ...restTargets] = resolvedTargets;
+      // 多位协作者被同时点名（如 @all / @agy @codex）时，启动自主接力与主动收敛讨论模式
+      const [firstTarget] = resolvedTargets;
       const run = await this.enqueueParticipantWork({
         roomId,
         taskId: task.id,
         participant: firstTarget,
-        prompt: content,
+        prompt: promptWithAttachments,
         policy,
         mode,
         followUpReviewer: null,
-        followUpChain: restTargets,
-        originalPrompt: content,
+        followUpChain: [],
+        autoDiscussion: {
+          participants: resolvedTargets,
+          currentIndex: 0,
+          hopCount: 1,
+          maxHops: 6,
+        },
+        originalPrompt: promptWithAttachments,
         priorReplies: [],
       });
       queuedRuns.push(run);
@@ -226,12 +267,13 @@ export class RoomRuntime {
           roomId,
           taskId: task.id,
           participant: target,
-          prompt: content,
+          prompt: promptWithAttachments,
           policy,
           mode,
           followUpReviewer,
           followUpChain: [],
-          originalPrompt: content,
+          autoDiscussion: null,
+          originalPrompt: promptWithAttachments,
           priorReplies: [],
         });
         queuedRuns.push(run);
@@ -254,6 +296,7 @@ export class RoomRuntime {
     worktreePath = null,
     followUpReviewer = null,
     followUpChain = [],
+    autoDiscussion = null,
     originalPrompt = null,
     priorReplies = [],
   }) {
@@ -284,6 +327,7 @@ export class RoomRuntime {
       worktreePath,
       followUpReviewer,
       followUpChain,
+      autoDiscussion,
       originalPrompt: originalPrompt ?? prompt,
       priorReplies,
     });
@@ -308,7 +352,7 @@ export class RoomRuntime {
     lane.activePromise = p;
   }
 
-  #buildRoomSafePrompt(roomId, participant, rawPrompt) {
+  #buildRoomSafePrompt(roomId, participant, rawPrompt, autoDiscussion = null) {
     if (String(rawPrompt).includes("[Collaborative Room Context]")) {
       return rawPrompt;
     }
@@ -317,6 +361,18 @@ export class RoomRuntime {
       .filter((p) => p.kind !== "human" && p.id !== participant.id)
       .map((p) => p.displayName)
       .join(", ");
+
+    let handoffRule = "";
+    if (autoDiscussion) {
+      const isFinalHop = autoDiscussion.hopCount >= autoDiscussion.maxHops;
+      handoffRule = isFinalHop
+        ? `4. AUTONOMOUS CONVERGENCE (FINAL TURN ${autoDiscussion.hopCount}/${autoDiscussion.maxHops}): This is the final turn of this discussion. Give a crisp concluding answer/summary without asking new open questions, and end your message with a standalone line: [CONVERGED]\n`
+        : `4. AUTONOMOUS CONVERGENCE (Turn ${autoDiscussion.hopCount}/${autoDiscussion.maxHops}):\n` +
+          `   - If the other participant still needs to answer your question, respond to your points, or resolve an open disagreement, end your message with a standalone line: [HANDOFF: next]\n` +
+          `   - If all questions have been answered and the discussion has naturally converged, end your message with a standalone line: [CONVERGED]\n` +
+          `   - Never drag out the discussion with filler; converge proactively once the goal is met.\n`;
+    }
+
     return (
       `[Collaborative Room Context]\n` +
       `You are "${participant.displayName}" in a shared multi-agent collaboration room with the human user` +
@@ -325,9 +381,24 @@ export class RoomRuntime {
       `CRITICAL RULES:\n` +
       `1. Reply directly in this room with your own perspective. Do NOT call any MCP tool such as acp_ask, acp_list_sessions, acp-codex, or acp-antigravity to privately message other agents — the room runtime coordinates turns between agents automatically.\n` +
       `2. If asked to draw/plot/visualize a chart or image, generate a real .png or .svg image file in the workspace and embed it using standard Markdown image syntax ![title](relative-or-absolute-path.png) — the room UI renders local workspace images inline automatically. Do NOT fall back to raw mermaid/xychart text blocks.\n` +
-      `3. Keep your response focused, structured, and concise.\n\n` +
-      `User / Room Prompt:\n${rawPrompt}`
+      `3. Keep your response focused, structured, and concise.\n` +
+      handoffRule +
+      `\nUser / Room Prompt:\n${rawPrompt}`
     );
+  }
+
+  /**
+   * 解析并剥离 Agent 末尾的自主交接/收敛标记（[HANDOFF: next] / [CONVERGED]）
+   */
+  #parseConvergenceSignal(rawText) {
+    const text = String(rawText || "").trim();
+    const match = text.match(/(?:\r?\n|\s)*\[(HANDOFF(?:\s*:\s*[^\]]+)?|CONVERGED)\]\s*$/i);
+    if (!match) {
+      return { cleanText: text, signal: null };
+    }
+    const cleanText = text.slice(0, match.index).trim();
+    const signal = match[1].toUpperCase().startsWith("CONVERGED") ? "converged" : "handoff";
+    return { cleanText, signal };
   }
 
   async #executeRunItem({
@@ -338,6 +409,7 @@ export class RoomRuntime {
     worktreePath,
     followUpReviewer,
     followUpChain = [],
+    autoDiscussion = null,
     originalPrompt = null,
     priorReplies = [],
   }) {
@@ -420,7 +492,15 @@ export class RoomRuntime {
       const bindEv = this.store.updateRun(run.id, { acpSessionId: session.id }, "run.session_bound");
       if (bindEv) this.emitEvent(bindEv.event);
 
-      const guardedPrompt = this.#buildRoomSafePrompt(run.roomId, participant, prompt);
+      let promptForTurn = prompt;
+      const summaryEntry = this.roomContextSummaries.get(run.roomId);
+      if (summaryEntry && !summaryEntry.injectedSessions.has(session.id)) {
+        summaryEntry.injectedSessions.add(session.id);
+        promptForTurn =
+          `[Compacted Previous Conversation Summary]\n${summaryEntry.summary}\n\n` +
+          `[Current Request]\n${prompt}`;
+      }
+      const guardedPrompt = this.#buildRoomSafePrompt(run.roomId, participant, promptForTurn, autoDiscussion);
       const turnRes = await session.runTurn({
         prompt: guardedPrompt,
         policy,
@@ -468,6 +548,10 @@ export class RoomRuntime {
       const done = this.store.updateRun(run.id, { status: "completed" }, "run.completed");
       if (done) this.emitEvent(done.event);
 
+      const { cleanText, signal } = autoDiscussion
+        ? this.#parseConvergenceSignal(turnRes.text)
+        : { cleanText: turnRes.text, signal: null };
+
       const { message, event: msgEv } = this.store.addMessage({
         roomId: run.roomId,
         taskId: run.taskId,
@@ -475,18 +559,76 @@ export class RoomRuntime {
         senderId: participant.id,
         senderName: participant.displayName,
         senderKind: "acp",
-        content: turnRes.text || "(无文本输出)",
+        content: cleanText || "(无文本输出)",
         meta: {
           stopReason: turnRes.stopReason,
           toolCount: turnRes.toolCalls.length,
           tools: turnRes.toolCalls.slice(0, 12),
           worktreePath,
+          convergenceSignal: signal,
         },
       });
       this.emitEvent(msgEv);
 
-      // 若存在多 @mention 接力链，将当前发言传给下一位协作者回应，实现真正的轮流讨论
-      if (Array.isArray(followUpChain) && followUpChain.length > 0 && turnRes.text) {
+      // 自主接力与主动收敛模式（多方 @all / @agy @codex）
+      if (autoDiscussion && cleanText) {
+        const { participants: discList, currentIndex, hopCount, maxHops } = autoDiscussion;
+        const reachedLimit = hopCount >= maxHops;
+        // 决定是否继续交棒：
+        // 1) 明确 [CONVERGED] 或达到上限 -> 停止并落收敛提示；
+        // 2) 明确 [HANDOFF: next] -> 交棒给下一位；
+        // 3) 未写标记时兜底：若尚未每人发满 1 次，或回复以问号结尾仍抛出了问题 -> 继续交棒，否则主动收敛
+        const endsWithQuestion = /[?？]\s*$/.test(cleanText);
+        const shouldContinue =
+          !reachedLimit &&
+          (signal === "handoff" ||
+            (signal === null && (hopCount < discList.length || endsWithQuestion)));
+
+        if (shouldContinue) {
+          const nextIndex = (currentIndex + 1) % discList.length;
+          const nextParticipant = discList[nextIndex];
+          const nextPrior = [...priorReplies, { name: participant.displayName, text: cleanText }];
+          const historyBlock = nextPrior
+            .map((item) => `--- ${item.name} ---\n${item.text}`)
+            .join("\n\n");
+          const relayPrompt =
+            `Continue this multi-agent discussion in the room. Respond directly to ${participant.displayName}'s latest message (answer their question, challenge assumptions, or converge on a conclusion).\n\n` +
+            `Original user request:\n${originalPrompt ?? prompt}\n\n` +
+            `Conversation so far:\n${historyBlock}`;
+          await this.enqueueParticipantWork({
+            roomId: run.roomId,
+            taskId: run.taskId,
+            participant: nextParticipant,
+            prompt: relayPrompt,
+            policy,
+            mode: "queue",
+            worktreePath,
+            followUpReviewer: null,
+            followUpChain: [],
+            autoDiscussion: {
+              participants: discList,
+              currentIndex: nextIndex,
+              hopCount: hopCount + 1,
+              maxHops,
+            },
+            originalPrompt: originalPrompt ?? prompt,
+            priorReplies: nextPrior,
+          });
+        } else {
+          const { event: convEv } = this.store.addMessage({
+            roomId: run.roomId,
+            taskId: run.taskId,
+            senderId: "system",
+            senderName: "系统",
+            senderKind: "system",
+            content: reachedLimit
+              ? `已达自主讨论上限（${hopCount} 棒），暂停等待你的指示`
+              : `双方已主动收敛（共 ${hopCount} 棒）`,
+            meta: { divider: true, action: "discussion_converged", hopCount },
+          });
+          this.emitEvent(convEv);
+        }
+      } else if (Array.isArray(followUpChain) && followUpChain.length > 0 && cleanText) {
         const [nextParticipant, ...remainingChain] = followUpChain;
         const nextPrior = [...priorReplies, { name: participant.displayName, text: turnRes.text }];
         const historyBlock = nextPrior
@@ -832,6 +974,148 @@ export class RoomRuntime {
       timer.unref?.();
       entry.pollWaiters.add(done);
     });
+  }
+
+  /**
+   * 关闭指定房间关联的所有底层 ACP 会话并清空排队任务
+   */
+  async #resetRoomSessions(roomId, reason = "context_reset") {
+    // 清空该房间各参与者的待执行队列，并中止活跃回合
+    for (const [key, lane] of this.lanes.entries()) {
+      if (!key.startsWith(`${roomId}:`)) continue;
+      lane.queue.length = 0;
+      if (lane.running && lane.activeRunId) {
+        await this.cancelRun(lane.activeRunId, reason).catch(() => {});
+      }
+    }
+    // 关闭并移除该房间的全部 ACP 进程会话
+    const toClose = [];
+    for (const [key, session] of this.acpSessions.entries()) {
+      if (!key.startsWith(`${roomId}:`)) continue;
+      this.acpSessions.delete(key);
+      toClose.push(session.close(reason).catch(() => {}));
+    }
+    await Promise.all(toClose);
+  }
+
+  /**
+   * 清空房间上下文：销毁底层 ACP 会话，清除旧摘要，并在时间线插入清晰分割线
+   */
+  async clearRoomContext(roomId) {
+    const room = this.store.getRoom(roomId);
+    if (!room) throw new Error(`房间不存在: ${roomId}`);
+    await this.#resetRoomSessions(roomId, "context_cleared");
+    this.roomContextSummaries.delete(roomId);
+    const { message, event } = this.store.addMessage({
+      roomId,
+      senderId: "system",
+      senderName: "系统",
+      senderKind: "system",
+      content: "上下文已清空，以下为全新会话",
+      meta: { divider: true, action: "context_cleared" },
+    });
+    this.emitEvent(event);
+    return { ok: true, message };
+  }
+
+  /**
+   * 压缩房间上下文：将自上次重置/压缩以来的对话浓缩为结构化摘要，销毁旧 ACP 会话释放 Token，下次发言自动带入摘要
+   */
+  async compactRoomContext(roomId) {
+    const room = this.store.getRoom(roomId);
+    if (!room) throw new Error(`房间不存在: ${roomId}`);
+    const snap = this.store.getRoomSnapshot(roomId);
+    const allMsgs = snap?.messages || [];
+
+    // 仅取最近一次清空/压缩之后的对话
+    let startIdx = 0;
+    for (let i = allMsgs.length - 1; i >= 0; i--) {
+      if (allMsgs[i].meta?.action === "context_cleared" || allMsgs[i].meta?.action === "context_compacted") {
+        startIdx = i;
+        break;
+      }
+    }
+    const slice = allMsgs
+      .slice(startIdx)
+      .filter((m) => m.senderKind !== "system" || m.meta?.action === "context_compacted");
+
+    if (slice.length === 0) {
+      return { ok: true, empty: true, summary: "" };
+    }
+
+    const lines = [];
+    for (const m of slice) {
+      if (m.meta?.action === "context_compacted" && m.meta?.summary) {
+        lines.push(`【历史前情摘要】\n${String(m.meta.summary).slice(0, 600)}`);
+        continue;
+      }
+      const role = m.senderKind === "human" ? "用户" : m.senderName || m.senderId;
+      const clean = String(m.content || "")
+        .replace(/```[\s\S]*?```/g, "[代码块已省略]")
+        .replace(/\s+/g, " ")
+        .trim();
+      const snippet = clean.length > 260 ? clean.slice(0, 260) + "…" : clean;
+      lines.push(`- **${role}**：${snippet}`);
+    }
+    const summary = lines.join("\n").slice(0, 3200);
+
+    await this.#resetRoomSessions(roomId, "context_compacted");
+    this.roomContextSummaries.set(roomId, { summary, injectedSessions: new Set() });
+
+    const { message, event } = this.store.addMessage({
+      roomId,
+      senderId: "system",
+      senderName: "系统",
+      senderKind: "system",
+      content: `已压缩 ${slice.length} 条对话为上下文摘要（旧会话已释放，后续将基于此摘要继续）`,
+      meta: { divider: true, action: "context_compacted", summary, count: slice.length },
+    });
+    this.emitEvent(event);
+    return { ok: true, count: slice.length, summary, message };
+  }
+
+  /**
+   * 归档或恢复协作空间：归档时先释放底层活跃 ACP 会话
+   */
+  async archiveRoom(roomId, archived = true) {
+    const room = this.store.getRoom(roomId);
+    if (!room) throw new Error(`房间不存在: ${roomId}`);
+    if (archived) {
+      await this.#resetRoomSessions(roomId, "room_archived");
+      this.roomContextSummaries.delete(roomId);
+    }
+    const res = this.store.setRoomStatus(roomId, archived ? "archived" : "active");
+    if (res) this.emitEvent(res.event);
+    return { ok: true, room: res?.room };
+  }
+
+  /**
+   * 彻底删除协作空间：先销毁底层 ACP 会话与内存态进度，再级联删除数据库记录
+   */
+  async deleteRoom(roomId) {
+    const room = this.store.getRoom(roomId);
+    if (!room) return { ok: false, error: "Room not found" };
+    await this.#resetRoomSessions(roomId, "room_deleted");
+    this.roomContextSummaries.delete(roomId);
+    for (const [runId, lr] of this.liveRuns.entries()) {
+      if (lr.roomId === roomId) this.liveRuns.delete(runId);
+    }
+    const deleted = this.store.deleteRoom(roomId);
+    return { ok: deleted, roomId };
+  }
+
+  /**
+   * 温和回收所有空闲中的底层 ACP 会话（用于切换模型/思考强度后让下一轮立刻生效）
+   */
+  async recycleIdleSessions() {
+    const closing = [];
+    for (const [key, session] of this.acpSessions.entries()) {
+      if (session.busy) continue;
+      this.acpSessions.delete(key);
+      closing.push(session.close("model_config_updated").catch(() => {}));
+    }
+    await Promise.all(closing);
+    return closing.length;
   }
 
   async shutdown() {

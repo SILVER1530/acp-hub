@@ -178,6 +178,26 @@ export function createV2HttpHandler({
       return true;
     }
 
+    // 归档/恢复协作空间: POST /api/v2/rooms/:id/archive
+    const archiveRoomMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/archive$/);
+    if (req.method === "POST" && archiveRoomMatch) {
+      const roomId = decodeURIComponent(archiveRoomMatch[1]);
+      const body = await readJsonBody(req);
+      const archived = body.archived !== false;
+      const result = await runtime.archiveRoom(roomId, archived);
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // 删除协作空间: DELETE /api/v2/rooms/:id
+    const delRoomMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)$/);
+    if (req.method === "DELETE" && delRoomMatch) {
+      const roomId = decodeURIComponent(delRoomMatch[1]);
+      const result = await runtime.deleteRoom(roomId);
+      sendJson(res, result.ok ? 200 : 404, result);
+      return true;
+    }
+
     // 房间工作区图片安全预览: GET /api/v2/rooms/:id/file?path=...
     const fileMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/file$/);
     if (req.method === "GET" && fileMatch) {
@@ -206,10 +226,13 @@ export function createV2HttpHandler({
         sendJson(res, 404, { error: "File not found" });
         return true;
       }
-      const realRoot = fs.realpathSync(room.cwd);
       const realTarget = fs.realpathSync(resolved);
-      const rel = path.relative(realRoot, realTarget);
-      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      const allowedRoots = [room.cwd, store.artifactsDir].filter((d) => d && fs.existsSync(d)).map((d) => fs.realpathSync(d));
+      const inAllowedRoot = allowedRoots.some((root) => {
+        const rel = path.relative(root, realTarget);
+        return !rel.startsWith("..") && !path.isAbsolute(rel);
+      });
+      if (!inAllowedRoot) {
         sendJson(res, 403, { error: "Access denied outside room workspace" });
         return true;
       }
@@ -220,6 +243,97 @@ export function createV2HttpHandler({
         "X-Content-Type-Options": "nosniff",
       });
       res.end(buf);
+      return true;
+    }
+
+    // 上传图片或文件附件到房间隔离目录: POST /api/v2/rooms/:id/upload
+    const uploadMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/upload$/);
+    if (req.method === "POST" && uploadMatch) {
+      const roomId = decodeURIComponent(uploadMatch[1]);
+      const room = store.getRoom(roomId);
+      if (!room) {
+        sendJson(res, 404, { error: "Room not found" });
+        return true;
+      }
+      const body = await readJsonBody(req, 16 * 1024 * 1024);
+      const rawName = String(body.filename || "attachment.bin").trim();
+      const safeBase = path.basename(rawName).replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, "_").slice(0, 80) || "file.bin";
+      const dataBase64 = String(body.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+      if (!dataBase64) {
+        sendJson(res, 400, { error: "Missing dataBase64" });
+        return true;
+      }
+      const buf = Buffer.from(dataBase64, "base64");
+      if (buf.length > 12 * 1024 * 1024) {
+        sendJson(res, 413, { error: "单个附件不能超过 12MB" });
+        return true;
+      }
+      const uploadDir = path.join(store.artifactsDir, roomId, "uploads");
+      fs.mkdirSync(uploadDir, { recursive: true });
+      const storedName = `${Date.now().toString(36)}-${safeBase}`;
+      const absPath = path.join(uploadDir, storedName);
+      fs.writeFileSync(absPath, buf);
+      const ext = path.extname(safeBase).toLowerCase();
+      const isImage = Boolean(ALLOWED_IMAGE_MIME[ext]);
+      sendJson(res, 201, {
+        ok: true,
+        file: {
+          name: safeBase,
+          path: absPath,
+          mimeType: String(body.mimeType || ALLOWED_IMAGE_MIME[ext] || "application/octet-stream"),
+          size: buf.length,
+          isImage,
+          url: isImage ? `/api/v2/rooms/${encodeURIComponent(roomId)}/file?path=${encodeURIComponent(absPath)}` : null,
+        },
+      });
+      return true;
+    }
+
+    // 导出整场对话为 Markdown 文档: GET /api/v2/rooms/:id/export
+    const exportMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/export$/);
+    if (req.method === "GET" && exportMatch) {
+      const roomId = decodeURIComponent(exportMatch[1]);
+      const snap = store.getRoomSnapshot(roomId);
+      if (!snap) {
+        sendJson(res, 404, { error: "Room not found" });
+        return true;
+      }
+      const lines = [
+        `# ${snap.room.title}`,
+        ``,
+        `- **导出时间**：${new Date().toLocaleString("zh-CN", { hour12: false })}`,
+        `- **工作目录**：\`${snap.room.cwd}\``,
+        `- **房间 ID**：\`${snap.room.id}\``,
+        ``,
+        `---`,
+        ``,
+      ];
+      for (const m of snap.messages || []) {
+        if (m.senderKind === "system" && m.meta?.divider) {
+          lines.push(`> *${m.content}*`, ``);
+          if (m.meta.action === "context_compacted" && m.meta.summary) {
+            lines.push(m.meta.summary, ``);
+          }
+          continue;
+        }
+        const who = m.senderKind === "human" ? "你" : m.senderName || m.senderId;
+        const ts = m.createdAt ? new Date(m.createdAt).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+        lines.push(`### ${who}${ts ? ` (${ts})` : ""}`, ``);
+        if (Array.isArray(m.meta?.attachments) && m.meta.attachments.length > 0) {
+          for (const att of m.meta.attachments) {
+            lines.push(att.isImage ? `![${att.name}](${att.path})` : `- 附件：\`${att.name}\` (\`${att.path}\`)`);
+          }
+          lines.push(``);
+        }
+        lines.push(String(m.content || ""), ``, `---`, ``);
+      }
+      const md = lines.join("\n");
+      const safeFile = `${snap.room.title || "acp-hub-chat"}`.replace(/[\\/:*?"<>|]/g, "_").slice(0, 48);
+      res.writeHead(200, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="acp-hub-export.md"; filename*=UTF-8''${encodeURIComponent(safeFile + ".md")}`,
+      });
+      res.end(md);
       return true;
     }
 
@@ -240,14 +354,33 @@ export function createV2HttpHandler({
       return true;
     }
 
+    // 清空当前房间上下文: POST /api/v2/rooms/:id/context/clear
+    const clearCtxMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/context\/clear$/);
+    if (req.method === "POST" && clearCtxMatch) {
+      const roomId = decodeURIComponent(clearCtxMatch[1]);
+      const result = await runtime.clearRoomContext(roomId);
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    // 压缩当前房间上下文: POST /api/v2/rooms/:id/context/compact
+    const compactCtxMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/context\/compact$/);
+    if (req.method === "POST" && compactCtxMatch) {
+      const roomId = decodeURIComponent(compactCtxMatch[1]);
+      const result = await runtime.compactRoomContext(roomId);
+      sendJson(res, 200, result);
+      return true;
+    }
+
     // 发送对话/插话: POST /api/v2/rooms/:id/messages
     const msgMatch = url.pathname.match(/^\/api\/v2\/rooms\/([^/]+)\/messages$/);
     if (req.method === "POST" && msgMatch) {
       const roomId = decodeURIComponent(msgMatch[1]);
       const body = await readJsonBody(req);
       const content = String(body.content || "").trim();
-      if (!content) {
-        sendJson(res, 400, { error: "Message content is required" });
+      const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+      if (!content && attachments.length === 0) {
+        sendJson(res, 400, { error: "Message content or attachments required" });
         return true;
       }
       const resData = await runtime.postAuthorizedMessage({
@@ -256,11 +389,12 @@ export function createV2HttpHandler({
         senderId: "human",
         senderName: "你",
         senderKind: "human",
-        content,
+        content: content || "请查看我上传的附件并给出分析。",
         mode: body.mode === "interrupt" ? "interrupt" : "queue",
         targets: Array.isArray(body.targets) ? body.targets : null,
         policy: ["write", "readonly", "ask"].includes(body.policy) ? body.policy : "write",
         autoReview: body.autoReview !== false,
+        attachments,
       });
       sendJson(res, 202, resData);
       return true;
